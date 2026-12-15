@@ -390,14 +390,18 @@ export interface FixingPoint {
   readonly value: DecimalString;
 }
 
+export interface RefIndex {
+  readonly eventT: U64String;
+  readonly value: DecimalString;
+  readonly stale: boolean;
+}
+
 export interface RefSnapshot {
   readonly type?: "refSnapshot";
   readonly feedSeq: U64String;
   readonly releaseT: U64String;
   readonly refSeq: U64String;
-  readonly indexEventT?: U64String;
-  readonly indexValue?: DecimalString | null;
-  readonly indexStale?: boolean;
+  readonly index?: RefIndex | null;
   readonly forwards: readonly ForwardPoint[];
   readonly fixings: readonly FixingPoint[];
 }
@@ -466,7 +470,7 @@ export interface FundingAnswer {
 }
 
 export interface BookLevel {
-  readonly side?: "buy" | "sell";
+  readonly side?: "bid" | "ask";
   readonly price: U128String;
   readonly qty: U64String;
 }
@@ -1049,12 +1053,27 @@ export interface WsLiquidationStatusFrame extends WsReportHeader {
   readonly outcome?: string;
 }
 
-export interface WsAccountSnapshotFrame {
-  readonly type: "accountSnapshot";
-  readonly account: number;
+export interface WsAccountCollateralSnapshot {
+  readonly seq?: U64String;
+  readonly t?: U64String;
   readonly cash: I128String;
   readonly xyz?: I128String;
-  readonly acctSeq?: U64String;
+  readonly equity?: I128String;
+  readonly collateral?: I128String;
+  readonly im?: I128String;
+  readonly mm?: I128String;
+  readonly [key: string]: unknown;
+}
+
+export interface WsAccountSnapshotFrame {
+  readonly type: "accountSnapshot";
+  readonly id?: number;
+  readonly seq: U64String;
+  readonly t: U64String;
+  readonly orders: readonly Record<string, unknown>[];
+  readonly positions: readonly Record<string, unknown>[];
+  readonly collateral?: WsAccountCollateralSnapshot | null;
+  readonly triggers?: readonly TriggerRow[];
   readonly [key: string]: unknown;
 }
 

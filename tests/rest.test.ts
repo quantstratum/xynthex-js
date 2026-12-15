@@ -152,4 +152,56 @@ describe("RestClient", () => {
     expect(reasonCodeName(ReasonCode.ReduceOnly)).toBe("ReduceOnly");
     expect(reasonCodeName(32)).toBeUndefined();
   });
+
+  it("types live reference.index and book.levels bid/ask wire shapes", async () => {
+    const mock = createMockFetch((url) => {
+      if (url.endsWith("/api/v1/reference")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            feedSeq: "10",
+            releaseT: "100",
+            reference: {
+              type: "refSnapshot",
+              feedSeq: "10",
+              releaseT: "100",
+              refSeq: "5",
+              index: { eventT: "99", value: "1004.5", stale: false },
+              forwards: [],
+              fixings: [],
+            },
+            settlements: [],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          feedSeq: "11",
+          releaseT: "101",
+          book: {
+            type: "bookSnapshot",
+            feedSeq: "11",
+            releaseT: "101",
+            instrument: 0,
+            instSeq: "3",
+            part: 0,
+            lastPart: true,
+            levels: [
+              { side: "bid", price: "100400", qty: "50" },
+              { side: "ask", price: "100410", qty: "40" },
+            ],
+          },
+        }),
+      };
+    });
+    const client = new RestClient({ baseUrl: "https://example.test", fetch: mock.fetch });
+    const ref = await client.reference();
+    expect(ref.reference.index?.value).toBe("1004.5");
+    expect(ref.reference.index?.stale).toBe(false);
+
+    const book = await client.book(0);
+    expect(book.book.levels?.[0]?.side).toBe("bid");
+    expect(book.book.levels?.[1]?.side).toBe("ask");
+  });
 });

@@ -196,6 +196,35 @@ describe("WsClient & WebSocket frames", () => {
     expect(ended.done).toBe(true);
   });
 
+  it("decodes live accountSnapshot wire shape", () => {
+    const frame = decodeWsFrame(
+      JSON.stringify({
+        type: "accountSnapshot",
+        id: 4,
+        seq: "1006544",
+        t: "1799104962650499892",
+        orders: [],
+        positions: [],
+        collateral: {
+          seq: "1321578",
+          t: "1799105241000000000",
+          cash: "10000000000000",
+          xyz: "100000",
+          equity: "10100394766000",
+          collateral: "10000000000000",
+          im: "0",
+          mm: "0",
+        },
+      }),
+    );
+    expect(frame.type).toBe("accountSnapshot");
+    if (frame.type === "accountSnapshot") {
+      expect(frame.id).toBe(4);
+      expect(frame.seq).toBe("1006544");
+      expect(frame.collateral?.cash).toBe("10000000000000");
+    }
+  });
+
   it("rejects connect with SessionError on server error frame", async () => {
     const client = new WsClient({
       url: "wss://example.test/ws",
