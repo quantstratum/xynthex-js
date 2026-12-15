@@ -1,0 +1,61 @@
+{
+  "name": "@quantstratum/xynthex",
+  "version": "0.1.0",
+  "description": "Zero-dependency TypeScript/JavaScript client library for the Xynthex exchange (REST, WebSocket, FIX 4.4, SBE Order Entry, and SBE Market Data)",
+  "license": "MIT",
+  "author": "Joaquin Bejar Garcia <joaquin.bejar@quantstratum.com>",
+  "homepage": "https://xynthex.quantstratum.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/quantstratum/xynthex-js.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./sbe": {
+      "types": "./dist/sbe/index.d.ts",
+      "import": "./dist/sbe/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "pre-push": "npm run lint && npm run typecheck && npm run build && npm test"
+  },
+  "keywords": [
+    "xynthex",
+    "quantstratum",
+    "trading",
+    "exchange",
+    "fix",
+    "sbe",
+    "fixp",
+    "websocket",
+    "rest",
+    "market-data",
+    "order-entry"
+  ],
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}

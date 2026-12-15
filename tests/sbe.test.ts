@@ -1,0 +1,547 @@
+// SPDX-License-Identifier: MIT
+
+import { PassThrough } from "node:stream";
+import { describe, expect, it } from "vitest";
+import {
+  CodecError,
+  FIXP_SCHEMA_ID,
+  FIXP_SCHEMA_VERSION,
+  FixpFlowType,
+  FixpTemplate,
+  LenPrefixFrameBuffer,
+  ProtocolError,
+  SBE_APP_SCHEMA_ID,
+  SBE_APP_SCHEMA_VERSION,
+  SBE_HEADER_LENGTH,
+  SOFH_ENCODING_SBE_LE,
+  SbeCancelBy,
+  SbeCod,
+  SbeMdClient,
+  SbeMdTemplate,
+  SbeOeClient,
+  SbeOeTemplate,
+  SbeOrdType,
+  SbeScope,
+  SbeSide,
+  SbeTif,
+  SbeTriggerOp,
+  SbeTriggerSource,
+  SofhFrameBuffer,
+  dec128FromString,
+  dec128ToString,
+  decodeFixpMessage,
+  decodeSbeMdMessage,
+  decodeSbeOeFrame,
+  decodeSbeOeMessage,
+  decodeSofhHeader,
+  encodeCancelOrder,
+  encodeCancelTrigger,
+  encodeCredentials,
+  encodeFixpApplied,
+  encodeFixpContext,
+  encodeFixpEstablish,
+  encodeFixpFinishedReceiving,
+  encodeFixpFinishedSending,
+  encodeFixpNegotiate,
+  encodeFixpNotApplied,
+  encodeFixpRetransmitRequest,
+  encodeFixpSequence,
+  encodeFixpTerminate,
+  encodeFixpUnsequencedHeartbeat,
+  encodeLenPrefixFrame,
+  encodeMdLogon,
+  encodeMdSubscribe,
+  encodeMdUnsubscribe,
+  encodeNewOrder,
+  encodePlaceTrigger,
+  encodeReplaceOrder,
+  encodeReportReplayRequest,
+  encodeSofhFrame,
+  readDec128,
+  readQuanta128,
+  readSbeHeader,
+  readTicks128,
+  viewOf,
+  writeDec128,
+  writeFixedAscii,
+  writeGroupSize,
+  writeQuanta128,
+  writeSbeHeader,
+  writeTicks128,
+} from "../src/index.js";
+
+describe("SBE codec primitives & framing", () => {
+  it("encodes and decodes SOFH (6B BE, 0xEB50) and 4B LE length-prefixed streams", () => {
+    const payload = new Uint8Array([1, 2, 3, 4, 5]);
+    const sofh = encodeSofhFrame(payload);
+    expect(sofh.byteLength).toBe(11);
+    const hdr = decodeSofhHeader(sofh);
+    expect(hdr.messageLength).toBe(11);
+    expect(hdr.encodingType).toBe(SOFH_ENCODING_SBE_LE);
+
+    const sofhBuf = new SofhFrameBuffer();
+    expect(sofhBuf.push(sofh.subarray(0, 4))).toHaveLength(0);
+    const extractedSofh = sofhBuf.push(sofh.subarray(4));
+    expect(extractedSofh).toHaveLength(1);
+    expect(extractedSofh[0]).toEqual(payload);
+
+    const prefixed = encodeLenPrefixFrame(payload);
+    expect(prefixed.byteLength).toBe(9);
+    const lenBuf = new LenPrefixFrameBuffer();
+    expect(lenBuf.push(prefixed.subarray(0, 5))).toHaveLength(0);
+    const extractedLen = lenBuf.push(prefixed.subarray(5));
+    expect(extractedLen).toHaveLength(1);
+    expect(extractedLen[0]).toEqual(payload);
+  });
+
+  it("rejects bad SOFH encoding type and oversized frames", () => {
+    const bad = new Uint8Array([0, 0, 0, 10, 0x12, 0x34, 0, 0, 0, 0]);
+    expect(() => decodeSofhHeader(bad)).toThrow(ProtocolError);
+    expect(() => encodeSofhFrame(new Uint8Array(5000))).toThrow(ProtocolError);
+  });
+
+  it("round-trips Ticks128, signed Quanta128 (positive & negative), and Dec128", () => {
+    const buf = new Uint8Array(64);
+    const bigTick = (1n << 80n) + 123456789n;
+    writeTicks128(buf, 0, bigTick);
+    expect(readTicks128(buf, 0)).toBe(bigTick);
+
+    const negQuanta = -((1n << 70n) + 999_999n);
+    writeQuanta128(buf, 16, negQuanta);
+    expect(readQuanta128(buf, 16)).toBe(negQuanta);
+
+    const dec = dec128FromString("-12345.678900");
+    writeDec128(buf, 32, dec);
+    const decodedDec = readDec128(buf, 32);
+    expect(dec128ToString(decodedDec)).toBe("-12345.678900");
+    expect(dec128ToString(dec128FromString("0.001"))).toBe("0.001");
+  });
+});
+
+describe("FIXP session schema 2748 v0 templates", () => {
+  const sid = new Uint8Array(16).fill(0xab);
+
+  it("encodes and decodes Negotiate (1) and Establish (5) with embedded Credentials (100)", () => {
+    const creds = encodeCredentials({ account: 42, cod: SbeCod.On, secret: "tok-123" });
+    const neg = encodeFixpNegotiate({
+      sessionId: sid,
+      timestamp: 1_700_000_000_000_000_000n,
+      clientFlow: FixpFlowType.Idempotent,
+      credentials: creds,
+    });
+    const negHdr = readSbeHeader(neg);
+    expect(negHdr).toEqual({
+      blockLength: 25,
+      templateId: FixpTemplate.Negotiate,
+      schemaId: FIXP_SCHEMA_ID,
+      version: FIXP_SCHEMA_VERSION,
+    });
+    const decNeg = decodeFixpMessage(neg);
+    expect(decNeg.kind).toBe("negotiate");
+    if (decNeg.kind === "negotiate") {
+      expect(decNeg.clientFlow).toBe(FixpFlowType.Idempotent);
+      const decCreds = decodeSbeOeMessage(decNeg.credentials);
+      expect(decCreds).toEqual({ kind: "credentials", account: 42, cod: SbeCod.On, secret: "tok-123" });
+    }
+
+    const est = encodeFixpEstablish({
+      sessionId: sid,
+      timestamp: 2n,
+      keepaliveInterval: 5000,
+      nextSeqNo: 1n,
+      credentials: creds,
+    });
+    expect(readSbeHeader(est).blockLength).toBe(36);
+    const decEst = decodeFixpMessage(est);
+    expect(decEst.kind).toBe("establish");
+    if (decEst.kind === "establish") {
+      expect(decEst.keepaliveInterval).toBe(5000);
+      expect(decEst.nextSeqNo).toBe(1n);
+    }
+  });
+
+  it("encodes and decodes remaining FIXP control templates (8..18)", () => {
+    expect(decodeFixpMessage(encodeFixpSequence(99n))).toEqual({ kind: "sequence", nextSeqNo: 99n });
+    expect(decodeFixpMessage(encodeFixpContext(sid, 7n))).toEqual({
+      kind: "context",
+      sessionId: sid,
+      nextSeqNo: 7n,
+    });
+    expect(decodeFixpMessage(encodeFixpUnsequencedHeartbeat())).toEqual({
+      kind: "unsequencedHeartbeat",
+    });
+    expect(
+      decodeFixpMessage(
+        encodeFixpRetransmitRequest({ sessionId: sid, timestamp: 10n, fromSeqNo: 5n, count: 3 }),
+      ),
+    ).toEqual({
+      kind: "retransmitRequest",
+      sessionId: sid,
+      timestamp: 10n,
+      fromSeqNo: 5n,
+      count: 3,
+    });
+    expect(decodeFixpMessage(encodeFixpTerminate({ sessionId: sid, code: 0, reason: "done" }))).toEqual({
+      kind: "terminate",
+      sessionId: sid,
+      code: 0,
+      reason: "done",
+    });
+    expect(decodeFixpMessage(encodeFixpFinishedSending(sid, 42n))).toEqual({
+      kind: "finishedSending",
+      sessionId: sid,
+      lastSeqNo: 42n,
+    });
+    expect(decodeFixpMessage(encodeFixpFinishedReceiving(sid))).toEqual({
+      kind: "finishedReceiving",
+      sessionId: sid,
+    });
+    expect(decodeFixpMessage(encodeFixpApplied(1n, 10))).toEqual({
+      kind: "applied",
+      fromSeqNo: 1n,
+      count: 10,
+    });
+    expect(decodeFixpMessage(encodeFixpNotApplied(11n, 2))).toEqual({
+      kind: "notApplied",
+      fromSeqNo: 11n,
+      count: 2,
+    });
+  });
+});
+
+describe("SBE-MD schema 22617 v3 templates & SbeMdClient", () => {
+  it("encodes/decodes MdLogon (1), Subscribe (4), Unsubscribe (5) with exact offsets", () => {
+    const logon = encodeMdLogon("my-md-token");
+    expect(readSbeHeader(logon)).toEqual({
+      blockLength: 0,
+      templateId: SbeMdTemplate.MdLogon,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: SBE_APP_SCHEMA_VERSION,
+    });
+    expect(decodeSbeMdMessage(logon)).toEqual({ kind: "mdLogon", token: "my-md-token" });
+
+    const sub = encodeMdSubscribe(7, SbeScope.Instruments, [1, 2, 3]);
+    expect(readSbeHeader(sub).blockLength).toBe(5);
+    expect(decodeSbeMdMessage(sub)).toEqual({
+      kind: "subscribe",
+      requestId: 7,
+      scope: SbeScope.Instruments,
+      instruments: [1, 2, 3],
+    });
+
+    const unsub = encodeMdUnsubscribe(8, SbeScope.All);
+    expect(decodeSbeMdMessage(unsub)).toEqual({
+      kind: "unsubscribe",
+      requestId: 8,
+      scope: SbeScope.All,
+      instruments: [],
+    });
+  });
+
+  it("decodes InstrumentDefinition (8), BookSnapshot (10), Trade (12), and RefSnapshot (19)", () => {
+    // InstrumentDefinition (199B block)
+    const defBuf = new Uint8Array(SBE_HEADER_LENGTH + 199);
+    writeSbeHeader(defBuf, 0, {
+      blockLength: 199,
+      templateId: SbeMdTemplate.InstrumentDefinition,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: SBE_APP_SCHEMA_VERSION,
+    });
+    const defView = viewOf(defBuf);
+    const b = SBE_HEADER_LENGTH;
+    defView.setBigUint64(b, 100n, true);
+    defView.setUint32(b + 32, 1, true);
+    writeFixedAscii(defBuf, b + 36, 32, "XYZ-USDC");
+    defView.setUint8(b + 68, 0);
+    writeFixedAscii(defBuf, b + 69, 8, "XYZ");
+    writeFixedAscii(defBuf, b + 77, 8, "USDC");
+    writeFixedAscii(defBuf, b + 85, 8, "USDC");
+    writeDec128(defBuf, b + 93, dec128FromString("1"));
+    writeDec128(defBuf, b + 110, dec128FromString("0.01"));
+    writeDec128(defBuf, b + 127, dec128FromString("0.001"));
+    defView.setBigUint64(b + 144, 1n, true);
+    defView.setBigUint64(b + 152, 100000n, true);
+    defView.setUint8(b + 198, 0);
+
+    const decDef = decodeSbeMdMessage(defBuf);
+    expect(decDef.kind).toBe("instrumentDefinition");
+    if (decDef.kind === "instrumentDefinition") {
+      expect(decDef.symbol).toBe("XYZ-USDC");
+      expect(decDef.underlying).toBe("XYZ");
+      expect(dec128ToString(decDef.tick)).toBe("0.01");
+      expect(decDef.maxQty).toBe(100000n);
+    }
+
+    // BookSnapshot (33B block + 4B group header + 1 * 25B level)
+    const snapBuf = new Uint8Array(SBE_HEADER_LENGTH + 33 + 4 + 25);
+    writeSbeHeader(snapBuf, 0, {
+      blockLength: 33,
+      templateId: SbeMdTemplate.BookSnapshot,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: SBE_APP_SCHEMA_VERSION,
+    });
+    const sv = viewOf(snapBuf);
+    sv.setBigUint64(b, 55n, true);
+    sv.setUint32(b + 16, 1, true);
+    sv.setBigUint64(b + 20, 9n, true);
+    sv.setUint8(b + 32, 1);
+    writeGroupSize(snapBuf, b + 33, { blockLength: 25, numInGroup: 1 });
+    sv.setUint8(b + 37, SbeSide.Buy);
+    writeTicks128(snapBuf, b + 38, 10050n);
+    sv.setBigUint64(b + 54, 250n, true);
+
+    const decSnap = decodeSbeMdMessage(snapBuf);
+    expect(decSnap.kind).toBe("bookSnapshot");
+    if (decSnap.kind === "bookSnapshot") {
+      expect(decSnap.lastPart).toBe(true);
+      expect(decSnap.levels).toEqual([{ side: SbeSide.Buy, price: 10050n, qty: 250n }]);
+    }
+
+    // RefSnapshot (51B block + forwards group + fixings group)
+    const refBuf = new Uint8Array(SBE_HEADER_LENGTH + 51 + 4 + 33 + 4);
+    writeSbeHeader(refBuf, 0, {
+      blockLength: 51,
+      templateId: SbeMdTemplate.RefSnapshot,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: SBE_APP_SCHEMA_VERSION,
+    });
+    const rv = viewOf(refBuf);
+    rv.setBigUint64(b, 77n, true);
+    writeDec128(refBuf, b + 32, dec128FromString("100.25"));
+    rv.setUint8(b + 50, 1);
+    writeGroupSize(refBuf, b + 51, { blockLength: 33, numInGroup: 1 });
+    rv.setBigUint64(b + 55, 999999n, true);
+    writeDec128(refBuf, b + 71, dec128FromString("101.00"));
+    writeGroupSize(refBuf, b + 88, { blockLength: 33, numInGroup: 0 });
+
+    const decRef = decodeSbeMdMessage(refBuf);
+    expect(decRef.kind).toBe("refSnapshot");
+    if (decRef.kind === "refSnapshot") {
+      expect(decRef.hasIndex).toBe(true);
+      expect(dec128ToString(decRef.indexValue)).toBe("100.25");
+      expect(decRef.forwards).toHaveLength(1);
+      expect(decRef.fixings).toHaveLength(0);
+    }
+  });
+
+  it("performs SbeMdClient logon handshake over mock Duplex transport", async () => {
+    const duplex = new PassThrough();
+    const sent: Uint8Array[] = [];
+    duplex._write = (chunk: Buffer, _enc, cb): void => {
+      sent.push(new Uint8Array(chunk));
+      cb();
+    };
+
+    const client = new SbeMdClient({
+      token: "md-secret",
+      connectTransport: () => Promise.resolve(duplex),
+    });
+    const connectPromise = client.connect();
+
+    // Server sends MdLogonAck (2)
+    const ack = new Uint8Array(SBE_HEADER_LENGTH + 37);
+    writeSbeHeader(ack, 0, {
+      blockLength: 37,
+      templateId: SbeMdTemplate.MdLogonAck,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: SBE_APP_SCHEMA_VERSION,
+    });
+    const av = viewOf(ack);
+    av.setUint32(SBE_HEADER_LENGTH, 1, true);
+    av.setUint32(SBE_HEADER_LENGTH + 4, 3, true);
+    av.setUint32(SBE_HEADER_LENGTH + 8, 5000, true);
+    av.setUint32(SBE_HEADER_LENGTH + 12, 50, true);
+    av.setUint32(SBE_HEADER_LENGTH + 16, 6, true);
+    writeDec128(ack, SBE_HEADER_LENGTH + 20, dec128FromString("0.001"));
+
+    duplex.push(encodeLenPrefixFrame(ack));
+    const result = await connectPromise;
+    expect(result.cashDecimals).toBe(6);
+    expect(dec128ToString(result.xyzQuantum)).toBe("0.001");
+    expect(sent).toHaveLength(1);
+    client.close();
+  });
+});
+
+describe("SBE-OE schema 22617 v3 templates & SbeOeClient", () => {
+  it("encodes and decodes client order/trigger templates (100..106) with exact block lengths", () => {
+    const no = encodeNewOrder({
+      clOrdId: 1001n,
+      instrument: 1,
+      side: SbeSide.Buy,
+      qty: 10n,
+      ordType: SbeOrdType.Limit,
+      price: 10000n,
+      tif: SbeTif.Gtc,
+    });
+    expect(readSbeHeader(no).blockLength).toBe(39);
+    expect(decodeSbeOeMessage(no)).toEqual({
+      kind: "newOrder",
+      clOrdId: 1001n,
+      instrument: 1,
+      side: SbeSide.Buy,
+      qty: 10n,
+      ordType: SbeOrdType.Limit,
+      price: 10000n,
+      tif: SbeTif.Gtc,
+    });
+
+    const cxl = encodeCancelOrder({ by: SbeCancelBy.OrderId, orderId: 9001n, clOrdId: 0n });
+    expect(readSbeHeader(cxl).blockLength).toBe(17);
+    expect(decodeSbeOeMessage(cxl)).toEqual({
+      kind: "cancelOrder",
+      by: SbeCancelBy.OrderId,
+      orderId: 9001n,
+      clOrdId: 0n,
+    });
+
+    const rep = encodeReplaceOrder({
+      by: SbeCancelBy.ClOrdId,
+      orderId: 0n,
+      clOrdId: 1001n,
+      price: 10100n,
+      qty: 20n,
+    });
+    expect(readSbeHeader(rep).blockLength).toBe(41);
+    expect(decodeSbeOeMessage(rep).kind).toBe("replaceOrder");
+
+    const replay = encodeReportReplayRequest(5n);
+    expect(readSbeHeader(replay).blockLength).toBe(8);
+    expect(decodeSbeOeMessage(replay)).toEqual({ kind: "reportReplayRequest", from: 5n });
+
+    const trig = encodePlaceTrigger({
+      clOrdId: 2001n,
+      instrument: 1,
+      side: SbeSide.Sell,
+      qty: 5n,
+      source: SbeTriggerSource.Mark,
+      op: SbeTriggerOp.AtOrBelow,
+      level: 9500n,
+      ordType: SbeOrdType.Limit,
+      price: 9450n,
+      tif: SbeTif.Gtc,
+      reduceOnly: true,
+      oco: 0n,
+    });
+    expect(readSbeHeader(trig).blockLength).toBe(66);
+    expect(decodeSbeOeMessage(trig)).toEqual({
+      kind: "placeTrigger",
+      clOrdId: 2001n,
+      instrument: 1,
+      side: SbeSide.Sell,
+      qty: 5n,
+      source: SbeTriggerSource.Mark,
+      op: SbeTriggerOp.AtOrBelow,
+      level: 9500n,
+      ordType: SbeOrdType.Limit,
+      price: 9450n,
+      tif: SbeTif.Gtc,
+      reduceOnly: true,
+      oco: 0n,
+    });
+
+    const cxlTrig = encodeCancelTrigger(2001n);
+    expect(readSbeHeader(cxlTrig).blockLength).toBe(8);
+    expect(decodeSbeOeMessage(cxlTrig)).toEqual({ kind: "cancelTrigger", clOrdId: 2001n });
+  });
+
+  it("decodes Fill (113) with signed negative fee and rejects truncated frames", () => {
+    const fillBuf = new Uint8Array(SBE_HEADER_LENGTH + 136);
+    writeSbeHeader(fillBuf, 0, {
+      blockLength: 136,
+      templateId: SbeOeTemplate.Fill,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: SBE_APP_SCHEMA_VERSION,
+    });
+    const fv = viewOf(fillBuf);
+    const b = SBE_HEADER_LENGTH;
+    fv.setBigUint64(b, 12n, true); // acctSeq
+    fv.setBigUint64(b + 33, 9001n, true); // orderId
+    fv.setBigUint64(b + 41, 1001n, true); // clOrdId
+    fv.setUint32(b + 49, 1, true); // instrument
+    writeQuanta128(fillBuf, b + 62, 500_000n); // cumCash
+    fv.setBigUint64(b + 87, 777n, true); // tradeId
+    fv.setUint8(b + 95, 0); // maker
+    writeTicks128(fillBuf, b + 96, 10000n); // price
+    fv.setBigUint64(b + 112, 5n, true); // qty
+    writeQuanta128(fillBuf, b + 120, -250n); // maker rebate
+
+    const ev = decodeSbeOeFrame(fillBuf);
+    expect(ev.layer).toBe("app");
+    if (ev.layer === "app" && ev.message.kind === "fill") {
+      expect(ev.message.tradeId).toBe(777n);
+      expect(ev.message.price).toBe(10000n);
+      expect(ev.message.fee).toBe(-250n);
+    }
+
+    expect(() => decodeSbeOeMessage(fillBuf.subarray(0, 20))).toThrow(CodecError);
+  });
+
+  it("completes SbeOeClient FIXP Negotiate -> Establish handshake over mock Duplex", async () => {
+    const sid = new Uint8Array(16).fill(0x33);
+    const duplex = new PassThrough();
+    const sentFrames: Uint8Array[] = [];
+    const serverSofh = new SofhFrameBuffer();
+
+    duplex._write = (chunk: Buffer, _enc, cb): void => {
+      const payloads = serverSofh.push(new Uint8Array(chunk));
+      for (const p of payloads) {
+        sentFrames.push(p);
+        const ev = decodeSbeOeFrame(p);
+        if (ev.layer === "fixp" && ev.message.kind === "negotiate") {
+          // Reply NegotiationResponse (2)
+          const resp = new Uint8Array(SBE_HEADER_LENGTH + 25 + 2);
+          writeSbeHeader(resp, 0, {
+            blockLength: 25,
+            templateId: FixpTemplate.NegotiationResponse,
+            schemaId: FIXP_SCHEMA_ID,
+            version: FIXP_SCHEMA_VERSION,
+          });
+          resp.set(sid, SBE_HEADER_LENGTH);
+          viewOf(resp).setUint8(SBE_HEADER_LENGTH + 24, FixpFlowType.Idempotent);
+          duplex.push(encodeSofhFrame(resp));
+        } else if (ev.layer === "fixp" && ev.message.kind === "establish") {
+          // Reply EstablishmentAck (6)
+          const ack = new Uint8Array(SBE_HEADER_LENGTH + 36);
+          writeSbeHeader(ack, 0, {
+            blockLength: 36,
+            templateId: FixpTemplate.EstablishmentAck,
+            schemaId: FIXP_SCHEMA_ID,
+            version: FIXP_SCHEMA_VERSION,
+          });
+          ack.set(sid, SBE_HEADER_LENGTH);
+          viewOf(ack).setUint32(SBE_HEADER_LENGTH + 24, 5000, true);
+          viewOf(ack).setBigUint64(SBE_HEADER_LENGTH + 28, 1n, true);
+          duplex.push(encodeSofhFrame(ack));
+        }
+      }
+      cb();
+    };
+
+    const client = new SbeOeClient({
+      account: 42,
+      secret: "sbe-secret",
+      cod: SbeCod.On,
+      sessionId: sid,
+      connectTransport: () => Promise.resolve(duplex),
+    });
+
+    const hs = await client.connect();
+    expect(hs.keepaliveInterval).toBe(5000);
+    expect(hs.nextSeqNo).toBe(1n);
+
+    const seq = client.newOrder({
+      clOrdId: 1001n,
+      instrument: 1,
+      side: SbeSide.Buy,
+      qty: 10n,
+      ordType: SbeOrdType.Limit,
+      price: 10000n,
+      tif: SbeTif.Gtc,
+    });
+    expect(seq).toBe(1n);
+    client.terminate(0, "done");
+
+    expect(sentFrames).toHaveLength(4); // Negotiate, Establish, NewOrder, Terminate
+  });
+});

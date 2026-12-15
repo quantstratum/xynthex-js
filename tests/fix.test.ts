@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MIT
+
+import { PassThrough } from "node:stream";
+import { describe, expect, it } from "vitest";
+import {
+  FIX_SOH,
+  FixClient,
+  FixFrameBuffer,
+  ProtocolError,
+  decodeFixMessage,
+  encodeFixMessage,
+  parseFixMessage,
+} from "../src/index.js";
+
+describe("FIX 4.4 codec and FixClient", () => {
+  it("encodes and decodes FIX 4.4 framing with exact BodyLength and CheckSum", () => {
+    const encoded = encodeFixMessage(
+      {
+        msgType: "D",
+        msgSeqNum: 2,
+        senderCompId: "ACC42",
+        targetCompId: "XYNTHEX",
+        sendingTime: "20261215-06:00:00.000",
+      },
+      [
+        { tag: 11, value: "1001" },
+        { tag: 55, value: "XYZ-USDC" },
+        { tag: 54, value: "1" },
+        { tag: 60, value: "20261215-06:00:00.000" },
+        { tag: 38, value: "10" },
+        { tag: 40, value: "2" },
+        { tag: 44, value: "100.50" },
+        { tag: 59, value: "1" },
+      ],
+    );
+
+    const decoded = decodeFixMessage(encoded);
+    expect(decoded.beginString).toBe("FIX.4.4");
+    expect(decoded.msgType).toBe("D");
+    expect(decoded.msgSeqNum).toBe(2);
+    expect(decoded.senderCompId).toBe("ACC42");
+    expect(decoded.targetCompId).toBe("XYNTHEX");
+    expect(decoded.get(11)).toBe("1001");
+    expect(decoded.get(44)).toBe("100.50");
+  });
+
+  it("rejects corrupted checksums", () => {
+    const encoded = encodeFixMessage(
+      {
+        msgType: "0",
+        msgSeqNum: 1,
+        senderCompId: "ACC1",
+        targetCompId: "XYNTHEX",
+        sendingTime: "20261215-06:00:00.000",
+      },
+      [],
+    );
+    const corrupted = new Uint8Array(encoded);
+    // Flip a digit in tag 10
+    const idx = corrupted.byteLength - 2;
+    corrupted[idx] = corrupted[idx] === 0x30 ? 0x31 : 0x30;
+    expect(() => decodeFixMessage(corrupted)).toThrow(ProtocolError);
+  });
+
+  it("reassembles split TCP chunks in FixFrameBuffer and parses server message types", () => {
+    const execReport = encodeFixMessage(
+      {
+        msgType: "8",
+        msgSeqNum: 2,
+        senderCompId: "XYNTHEX",
+        targetCompId: "ACC42",
+        sendingTime: "20261215-06:00:00.000",
+      },
+      [
+        { tag: 37, value: "9001" },
+        { tag: 11, value: "1001" },
+        { tag: 17, value: "exec-1" },
+        { tag: 150, value: "0" },
+        { tag: 39, value: "0" },
+        { tag: 55, value: "XYZ-USDC" },
+        { tag: 54, value: "1" },
+        { tag: 38, value: "10" },
+        { tag: 44, value: "100.50" },
+      ],
+    );
+
+    const cancelRej = encodeFixMessage(
+      {
+        msgType: "9",
+        msgSeqNum: 3,
+        senderCompId: "XYNTHEX",
+        targetCompId: "ACC42",
+        sendingTime: "20261215-06:00:00.001",
+      },
+      [
+        { tag: 11, value: "1002" },
+        { tag: 41, value: "1001" },
+        { tag: 39, value: "8" },
+        { tag: 58, value: "UnknownOrder" },
+      ],
+    );
+
+    const combined = new Uint8Array(execReport.byteLength + cancelRej.byteLength);
+    combined.set(execReport, 0);
+    combined.set(cancelRej, execReport.byteLength);
+
+    const buf = new FixFrameBuffer();
+    const out1 = buf.push(combined.subarray(0, 20));
+    expect(out1).toHaveLength(0);
+    const out2 = buf.push(combined.subarray(20));
+    expect(out2).toHaveLength(2);
+
+    const [msg0, msg1] = out2;
+    expect(msg0).toBeDefined();
+    expect(msg1).toBeDefined();
+    if (msg0 === undefined || msg1 === undefined) {
+      return;
+    }
+
+    const parsed0 = parseFixMessage(msg0);
+    expect(parsed0.kind).toBe("executionReport");
+    if (parsed0.kind === "executionReport") {
+      expect(parsed0.orderId).toBe("9001");
+      expect(parsed0.price).toBe("100.50");
+    }
+
+    const parsed1 = parseFixMessage(msg1);
+    expect(parsed1.kind).toBe("orderCancelReject");
+    if (parsed1.kind === "orderCancelReject") {
+      expect(parsed1.text).toBe("UnknownOrder");
+    }
+  });
+
+  it("performs logon and emits orders over a duplex transport", async () => {
+    const clientToServer = new PassThrough();
+    const serverToClient = new PassThrough();
+    const duplex = new PassThrough();
+
+    // Wire duplex writes to clientToServer, and serverToClient reads into duplex
+    const written: Uint8Array[] = [];
+    duplex._write = (chunk: Buffer, _enc, cb): void => {
+      written.push(new Uint8Array(chunk));
+      clientToServer.write(chunk);
+      cb();
+    };
+    serverToClient.on("data", (chunk: Buffer) => {
+      duplex.push(chunk);
+    });
+
+    const client = new FixClient({
+      accountId: 42,
+      token: "ed25519-tok",
+      connectTransport: () => Promise.resolve(duplex),
+    });
+
+    await client.connect();
+
+    const logonPromise = client.logon({ heartBtInt: 30, cancelOnDisconnect: true });
+
+    // Server replies with Logon Ack including 20017 & 20018
+    serverToClient.write(
+      encodeFixMessage(
+        {
+          msgType: "A",
+          msgSeqNum: 1,
+          senderCompId: "XYNTHEX",
+          targetCompId: "ACC42",
+        },
+        [
+          { tag: 98, value: "0" },
+          { tag: 108, value: "30" },
+          { tag: 20017, value: "6" },
+          { tag: 20018, value: "0.001" },
+        ],
+      ),
+    );
+
+    const ack = await logonPromise;
+    expect(ack.cashDecimals).toBe(6);
+    expect(ack.xyzQuantum).toBe("0.001");
+
+    client.newOrderSingle({
+      clOrdId: 500n,
+      securityId: 1,
+      side: "1",
+      orderQty: 15n,
+      ordType: "2",
+      price: "100.00",
+      timeInForce: "1",
+    });
+    client.cancelOrder({ clOrdId: 501n, origClOrdId: 500n, side: "1", orderId: 9001n });
+    client.replaceOrder({
+      clOrdId: 502n,
+      origClOrdId: 500n,
+      side: "1",
+      orderQty: 20n,
+      price: "101.00",
+    });
+    client.securityListRequest({ securityReqId: "req-1", subscriptionRequestType: "0" });
+    client.accountReportRequest({ reqId: "acct-1", fromAccountSeq: 1n });
+    client.heartbeat("hb-1");
+    client.testRequest("tr-1");
+    client.logout("bye");
+
+    expect(written).toHaveLength(9);
+    const logonText = new TextDecoder().decode(written[0]);
+    expect(logonText).toContain(`35=A${FIX_SOH}`);
+    expect(logonText).toContain(`49=ACC42${FIX_SOH}`);
+    expect(logonText).toContain(`553=42${FIX_SOH}`);
+    expect(logonText).toContain(`554=ed25519-tok${FIX_SOH}`);
+    expect(logonText).toContain(`20001=Y${FIX_SOH}`);
+
+    const nosBytes = written[1];
+    expect(nosBytes).toBeDefined();
+    if (nosBytes === undefined) {
+      return;
+    }
+    const nosDecoded = decodeFixMessage(nosBytes);
+    expect(nosDecoded.msgType).toBe("D");
+    expect(nosDecoded.get(48)).toBe("1");
+    expect(nosDecoded.get(22)).toBe("8");
+    expect(nosDecoded.get(38)).toBe("15");
+
+    client.close();
+  });
+});

@@ -1,0 +1,1147 @@
+// SPDX-License-Identifier: MIT
+
+/**
+ * Unsigned 64-bit integer encoded as a decimal digit string (`^[0-9]+$`).
+ */
+export type U64String = string;
+
+/**
+ * Unsigned 128-bit integer encoded as a decimal digit string (`^[0-9]+$`).
+ */
+export type U128String = string;
+
+/**
+ * Signed 128-bit integer encoded as a decimal digit string (`^-?[0-9]+$`).
+ */
+export type I128String = string;
+
+/**
+ * Signed 64-bit lot count encoded as a decimal digit string (`^-?[0-9]+$`).
+ */
+export type SignedLotsString = string;
+
+/**
+ * Exact published decimal value encoded as a string (`^-?[0-9]+(\.[0-9]+)?$`).
+ */
+export type DecimalString = string;
+
+/**
+ * Exact integer input accepted by high-level client methods (converted to decimal string on the wire).
+ */
+export type BigIntInput = bigint | string;
+
+/**
+ * SBE 17-byte fixed-point decimal composite (`lo: u64`, `hi: i64`, `scale: u8`).
+ * Represents `mantissa * 10^(-scale)` where `mantissa = (hi << 64n) | lo` (signed 128-bit).
+ */
+export interface Dec128 {
+  readonly lo: bigint;
+  readonly hi: bigint;
+  readonly scale: number;
+}
+
+/**
+ * Unified Xynthex S1 reason codes (`0..31`) shared across REST, WebSocket, FIX 4.4, and SBE.
+ */
+export const ReasonCode = {
+  UnknownInstrument: 0,
+  NotActive: 1,
+  DuplicateClOrdId: 2,
+  QuantityOutOfRange: 3,
+  ZeroPrice: 4,
+  ZeroQuantity: 5,
+  RateLimited: 6,
+  InsufficientCollateral: 7,
+  AdmissionOther: 8,
+  NoOppositePrice: 9,
+  CollarOverflow: 10,
+  OrderIdExhausted: 11,
+  BookRefused: 12,
+  PriceBand: 13,
+  LeafRefused: 14,
+  UnknownOrder: 15,
+  NotOwner: 16,
+  SessionNotOpen: 17,
+  SessionAccountMismatch: 18,
+  IngressFull: 19,
+  SessionLimit: 20,
+  InvalidClOrdId: 21,
+  InvalidPrice: 22,
+  InvalidQuantity: 23,
+  UnknownOrderRef: 24,
+  Unsupported: 25,
+  RunEnded: 26,
+  NotLoggedOn: 27,
+  NotAuthorized: 28,
+  UnknownAccount: 29,
+  NotExternal: 30,
+  ReduceOnly: 31,
+} as const;
+
+export type ReasonCodeValue = (typeof ReasonCode)[keyof typeof ReasonCode];
+
+export const REASON_CODE_NAMES: Readonly<Record<number, string>> = {
+  [ReasonCode.UnknownInstrument]: "UnknownInstrument",
+  [ReasonCode.NotActive]: "NotActive",
+  [ReasonCode.DuplicateClOrdId]: "DuplicateClOrdId",
+  [ReasonCode.QuantityOutOfRange]: "QuantityOutOfRange",
+  [ReasonCode.ZeroPrice]: "ZeroPrice",
+  [ReasonCode.ZeroQuantity]: "ZeroQuantity",
+  [ReasonCode.RateLimited]: "RateLimited",
+  [ReasonCode.InsufficientCollateral]: "InsufficientCollateral",
+  [ReasonCode.AdmissionOther]: "AdmissionOther",
+  [ReasonCode.NoOppositePrice]: "NoOppositePrice",
+  [ReasonCode.CollarOverflow]: "CollarOverflow",
+  [ReasonCode.OrderIdExhausted]: "OrderIdExhausted",
+  [ReasonCode.BookRefused]: "BookRefused",
+  [ReasonCode.PriceBand]: "PriceBand",
+  [ReasonCode.LeafRefused]: "LeafRefused",
+  [ReasonCode.UnknownOrder]: "UnknownOrder",
+  [ReasonCode.NotOwner]: "NotOwner",
+  [ReasonCode.SessionNotOpen]: "SessionNotOpen",
+  [ReasonCode.SessionAccountMismatch]: "SessionAccountMismatch",
+  [ReasonCode.IngressFull]: "IngressFull",
+  [ReasonCode.SessionLimit]: "SessionLimit",
+  [ReasonCode.InvalidClOrdId]: "InvalidClOrdId",
+  [ReasonCode.InvalidPrice]: "InvalidPrice",
+  [ReasonCode.InvalidQuantity]: "InvalidQuantity",
+  [ReasonCode.UnknownOrderRef]: "UnknownOrderRef",
+  [ReasonCode.Unsupported]: "Unsupported",
+  [ReasonCode.RunEnded]: "RunEnded",
+  [ReasonCode.NotLoggedOn]: "NotLoggedOn",
+  [ReasonCode.NotAuthorized]: "NotAuthorized",
+  [ReasonCode.UnknownAccount]: "UnknownAccount",
+  [ReasonCode.NotExternal]: "NotExternal",
+  [ReasonCode.ReduceOnly]: "ReduceOnly",
+};
+
+/**
+ * Look up the canonical S1 reason name for a numeric code (`0..31`).
+ */
+export function reasonCodeName(code: number): string | undefined {
+  return REASON_CODE_NAMES[code];
+}
+
+// ---------------------------------------------------------------------------
+// SBE Wire Enumerations (uint8 values)
+// ---------------------------------------------------------------------------
+
+export const SbeScope = {
+  Instruments: 0,
+  All: 1,
+  Reference: 2,
+  Definitions: 3,
+} as const;
+export type SbeScopeValue = (typeof SbeScope)[keyof typeof SbeScope];
+
+export const SbeSide = {
+  Buy: 0,
+  Sell: 1,
+} as const;
+export type SbeSideValue = (typeof SbeSide)[keyof typeof SbeSide];
+
+export const SbeOrdType = {
+  Limit: 0,
+  Market: 1,
+} as const;
+export type SbeOrdTypeValue = (typeof SbeOrdType)[keyof typeof SbeOrdType];
+
+export const SbeTif = {
+  Gtc: 0,
+  Ioc: 1,
+  Fok: 2,
+} as const;
+export type SbeTifValue = (typeof SbeTif)[keyof typeof SbeTif];
+
+export const SbeCancelBy = {
+  OrderId: 0,
+  ClOrdId: 1,
+} as const;
+export type SbeCancelByValue = (typeof SbeCancelBy)[keyof typeof SbeCancelBy];
+
+export const SbeCod = {
+  AccountDefault: 0,
+  On: 1,
+  Off: 2,
+} as const;
+export type SbeCodValue = (typeof SbeCod)[keyof typeof SbeCod];
+
+export const SbeTriggerSource = {
+  Last: 0,
+  Mark: 1,
+  Index: 2,
+} as const;
+export type SbeTriggerSourceValue = (typeof SbeTriggerSource)[keyof typeof SbeTriggerSource];
+
+export const SbeTriggerOp = {
+  AtOrAbove: 0,
+  AtOrBelow: 1,
+} as const;
+export type SbeTriggerOpValue = (typeof SbeTriggerOp)[keyof typeof SbeTriggerOp];
+
+export const SbeInstrumentKind = {
+  Spot: 0,
+  Future: 1,
+  Perpetual: 2,
+  Option: 3,
+} as const;
+export type SbeInstrumentKindValue = (typeof SbeInstrumentKind)[keyof typeof SbeInstrumentKind];
+
+export const SbePutCall = {
+  None: 0,
+  Call: 1,
+  Put: 2,
+} as const;
+export type SbePutCallValue = (typeof SbePutCall)[keyof typeof SbePutCall];
+
+export const SbeInstrumentStatus = {
+  Active: 0,
+  Halted: 1,
+  Settling: 2,
+  Expired: 3,
+} as const;
+export type SbeInstrumentStatusValue =
+  (typeof SbeInstrumentStatus)[keyof typeof SbeInstrumentStatus];
+
+export const SbeOrderStatus = {
+  New: 0,
+  PartiallyFilled: 1,
+  Filled: 2,
+  Cancelled: 3,
+  Rejected: 4,
+  Replaced: 5,
+} as const;
+export type SbeOrderStatusValue = (typeof SbeOrderStatus)[keyof typeof SbeOrderStatus];
+
+export const SbeLiquidity = {
+  Maker: 0,
+  Taker: 1,
+} as const;
+export type SbeLiquidityValue = (typeof SbeLiquidity)[keyof typeof SbeLiquidity];
+
+export const SbeTerminal = {
+  Filled: 0,
+  Cancelled: 1,
+} as const;
+export type SbeTerminalValue = (typeof SbeTerminal)[keyof typeof SbeTerminal];
+
+export const SbeCancelReason = {
+  Requested: 0,
+  IocRemainder: 1,
+  EngineAbort: 2,
+  ResidualRefused: 3,
+  SelfTradePrevention: 4,
+  MassCancel: 5,
+  Liquidation: 6,
+  AutoDeleverage: 7,
+  ReplaceRejected: 8,
+  SessionClose: 9,
+} as const;
+export type SbeCancelReasonValue = (typeof SbeCancelReason)[keyof typeof SbeCancelReason];
+
+export const SbeCloseReason = {
+  Logout: 0,
+  Disconnect: 1,
+  HeartbeatTimeout: 2,
+  SlowConsumer: 3,
+  Operator: 4,
+} as const;
+export type SbeCloseReasonValue = (typeof SbeCloseReason)[keyof typeof SbeCloseReason];
+
+export const SbeLiquidationState = {
+  Started: 0,
+  Finished: 1,
+} as const;
+export type SbeLiquidationStateValue =
+  (typeof SbeLiquidationState)[keyof typeof SbeLiquidationState];
+
+export const SbeLiquidationOutcome = {
+  None: 0,
+  Recovered: 1,
+  Open: 2,
+  Uncovered: 3,
+  PlanUnavailable: 4,
+  ClosedCovered: 5,
+  ClosedByAdl: 6,
+} as const;
+export type SbeLiquidationOutcomeValue =
+  (typeof SbeLiquidationOutcome)[keyof typeof SbeLiquidationOutcome];
+
+export const FixpFlowType = {
+  Idempotent: 1,
+  Unsequenced: 2,
+} as const;
+export type FixpFlowTypeValue = (typeof FixpFlowType)[keyof typeof FixpFlowType];
+
+// ---------------------------------------------------------------------------
+// REST API Types (/auth/config & /api/v1/*)
+// ---------------------------------------------------------------------------
+
+export interface AuthConfig {
+  readonly apiOrigin: string;
+  readonly fixEndpoint: string;
+  readonly googleEnabled: boolean;
+  readonly guestEnabled: boolean;
+  readonly sbeMdEndpoint: string;
+  readonly sbeOeEndpoint: string;
+}
+
+export interface StatusAnswer {
+  readonly runId: string;
+  readonly phase: string;
+  readonly sealed: boolean;
+  readonly k?: DecimalString;
+  readonly t?: U64String;
+  readonly startT?: U64String;
+  readonly endT?: U64String;
+  readonly startWall?: string;
+  readonly endWall?: string;
+  readonly previous?: string;
+  readonly verifyMismatch?: number;
+  readonly verifyUnverifiable?: number;
+  readonly waitingFor?: string;
+  readonly waitingOn?: string;
+  readonly history?: readonly Record<string, unknown>[];
+}
+
+export interface RunAnswer {
+  readonly runId: string;
+  readonly phase: string;
+  readonly sealed: boolean;
+  readonly k?: DecimalString;
+  readonly t?: U64String;
+  readonly startT?: U64String;
+  readonly endT?: U64String;
+  readonly startWall?: string;
+  readonly endWall?: string;
+  readonly previous?: string;
+  readonly verifyMismatch?: number;
+  readonly verifyUnverifiable?: number;
+  readonly waitingFor?: string;
+  readonly waitingOn?: string;
+  readonly cashDecimals: number;
+  readonly xyzQuantum: DecimalString;
+  readonly economics?: Record<string, unknown>;
+  readonly lagNs: U64String;
+  readonly lateCount: U64String;
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface InstrumentDefinition {
+  readonly type: "instrumentDefinition";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly defSeq: U64String;
+  readonly eventT: U64String;
+  readonly instrument: number;
+  readonly symbol: string;
+  readonly kind: string;
+  readonly underlying: string;
+  readonly quote: string;
+  readonly settlement: string;
+  readonly contractSize: DecimalString;
+  readonly tick: DecimalString;
+  readonly lot: DecimalString;
+  readonly minQty: U64String;
+  readonly maxQty: U64String;
+  readonly feeSchedule: number;
+  readonly expiry: U64String;
+  readonly listingTime: U64String;
+  readonly settlementWindow?: U64String;
+  readonly strike: DecimalString;
+  readonly putCall: string;
+  readonly status: string;
+}
+
+export interface PastInstrument {
+  readonly instrument: number;
+  readonly symbol: string;
+  readonly kind: string;
+  readonly expiry?: U64String;
+  readonly strike?: DecimalString;
+  readonly putCall?: string;
+  readonly status?: string;
+}
+
+export interface InstrumentsAnswer {
+  readonly defSeq: U64String;
+  readonly instruments: readonly InstrumentDefinition[];
+  readonly past?: readonly PastInstrument[];
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface InstrumentAnswer {
+  readonly instrument: InstrumentDefinition;
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface ForwardPoint {
+  readonly expiry: U64String;
+  readonly eventT: U64String;
+  readonly value: DecimalString;
+}
+
+export interface FixingPoint {
+  readonly expiry: U64String;
+  readonly k: U64String;
+  readonly value: DecimalString;
+}
+
+export interface RefSnapshot {
+  readonly type?: "refSnapshot";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly refSeq: U64String;
+  readonly indexEventT?: U64String;
+  readonly indexValue?: DecimalString | null;
+  readonly indexStale?: boolean;
+  readonly forwards: readonly ForwardPoint[];
+  readonly fixings: readonly FixingPoint[];
+}
+
+export interface SettlementPrice {
+  readonly type?: "settlement";
+  readonly feedSeq?: U64String;
+  readonly releaseT?: U64String;
+  readonly refSeq?: U64String;
+  readonly eventT?: U64String;
+  readonly expiry: U64String;
+  readonly price: DecimalString;
+}
+
+export interface ReferenceAnswer {
+  readonly reference: RefSnapshot;
+  readonly settlements: readonly SettlementPrice[];
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface Mark {
+  readonly type?: "mark";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly instrument: number;
+  readonly instSeq: U64String;
+  readonly eventT: U64String;
+  readonly value: DecimalString;
+  readonly openInterest?: U64String | null;
+}
+
+export interface MarksAnswer {
+  readonly marks: readonly Mark[];
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface Funding {
+  readonly type?: "fundingRate";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly instrument: number;
+  readonly instSeq: U64String;
+  readonly eventT: U64String;
+  readonly rate: DecimalString;
+  readonly premium: DecimalString;
+  readonly interest: DecimalString;
+  readonly mark: DecimalString;
+}
+
+export interface PredictedFunding {
+  readonly rate: DecimalString;
+  readonly premium?: DecimalString;
+  readonly interest?: DecimalString;
+  readonly mark?: DecimalString;
+  readonly nextT?: U64String;
+}
+
+export interface FundingAnswer {
+  readonly instrument: number;
+  readonly funding: Funding | null;
+  readonly predicted: PredictedFunding | null;
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface BookLevel {
+  readonly side?: "buy" | "sell";
+  readonly price: U128String;
+  readonly qty: U64String;
+}
+
+export interface BookSnapshot {
+  readonly type?: "bookSnapshot";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly instrument: number;
+  readonly instSeq: U64String;
+  readonly part?: number;
+  readonly lastPart?: boolean;
+  readonly bids?: readonly BookLevel[];
+  readonly asks?: readonly BookLevel[];
+  readonly levels?: readonly BookLevel[];
+}
+
+export interface BookAnswer {
+  readonly book: BookSnapshot;
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface Trade {
+  readonly type?: "trade";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly instrument: number;
+  readonly instSeq: U64String;
+  readonly eventT: U64String;
+  readonly tradeId: U64String;
+  readonly price: U128String;
+  readonly qty: U64String;
+  readonly takerSide: "buy" | "sell";
+}
+
+export interface TradesAnswer {
+  readonly instrument: number;
+  readonly trades: readonly Trade[];
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface Bar {
+  readonly t: U64String;
+  readonly o: U128String;
+  readonly h: U128String;
+  readonly l: U128String;
+  readonly c: U128String;
+  readonly v: U64String;
+  readonly pq?: U128String;
+  readonly n?: U64String;
+}
+
+export interface Gap {
+  readonly from: U64String;
+  readonly to: U64String;
+}
+
+export interface CandlesAnswer {
+  readonly instrument: number;
+  readonly symbol?: string;
+  readonly tf: string;
+  readonly bars: readonly Bar[];
+  readonly older: boolean;
+  readonly instSeq: U64String;
+  readonly tradeId: U64String;
+  readonly sinceT: U64String;
+  readonly totalVolume: U64String;
+  readonly totalPq: U128String;
+  readonly viewSeq?: U64String;
+  readonly complete?: boolean;
+  readonly dropped?: boolean;
+  readonly runId?: string;
+  readonly runStart?: U64String;
+  readonly gaps: readonly Gap[];
+  readonly segment?: string;
+  readonly feedSeq?: U64String;
+  readonly releaseT?: U64String;
+}
+
+export interface IndexBar {
+  readonly t: U64String;
+  readonly o: DecimalString;
+  readonly h: DecimalString;
+  readonly l: DecimalString;
+  readonly c: DecimalString;
+  readonly n?: U64String;
+}
+
+export interface IndexAnswer {
+  readonly tf: string;
+  readonly bars: readonly IndexBar[];
+  readonly older: boolean;
+  readonly gaps: readonly Gap[];
+}
+
+export interface TriggerRow {
+  readonly triggerId: U64String;
+  readonly clOrdId: U64String;
+  readonly instrument: number;
+  readonly side: "buy" | "sell";
+  readonly qty: U64String;
+  readonly source: "last" | "mark" | "index";
+  readonly op: "atOrAbove" | "atOrBelow";
+  readonly level: U128String;
+  readonly ordType: "limit" | "market";
+  readonly price: U128String;
+  readonly tif: "gtc" | "ioc" | "fok" | "";
+  readonly reduceOnly: boolean;
+  readonly oco: U64String;
+}
+
+export interface TriggersAnswer {
+  readonly triggers: readonly TriggerRow[];
+}
+
+export interface EquityPoint {
+  readonly t: U64String;
+  readonly equity: I128String;
+  readonly cash?: I128String;
+  readonly margin?: I128String;
+}
+
+export interface EquityAnswer {
+  readonly equity: readonly EquityPoint[];
+}
+
+export interface TradesQuery {
+  readonly limit?: number;
+}
+
+export interface CandlesQuery {
+  readonly tf?: string;
+  readonly from?: BigIntInput;
+  readonly to?: BigIntInput;
+  readonly limit?: number;
+  readonly segment?: string;
+}
+
+export interface IndexQuery {
+  readonly tf?: string;
+  readonly from?: BigIntInput;
+  readonly to?: BigIntInput;
+  readonly limit?: number;
+  readonly segment?: string;
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket Wire Types (Client -> Server & Server -> Client)
+// ---------------------------------------------------------------------------
+
+export type WsSubscribeScope = "instruments" | "all" | "reference" | "definitions" | "account";
+export type WsUnsubscribeScope = "instruments" | "all" | "reference" | "definitions";
+export type WsCod = "accountDefault" | "on" | "off";
+export type WsSide = "buy" | "sell";
+export type WsOrdType = "limit" | "market";
+export type WsTif = "gtc" | "ioc" | "fok";
+export type WsTriggerTif = WsTif | "";
+export type WsCancelBy = "orderId" | "clOrdId";
+export type WsTriggerSource = "last" | "mark" | "index";
+export type WsTriggerOp = "atOrAbove" | "atOrBelow";
+
+export interface WsHelloFrame {
+  readonly type: "hello";
+  readonly protocol: number;
+  readonly token: string;
+}
+
+export interface WsSubscribeFrame {
+  readonly type: "subscribe";
+  readonly id: number;
+  readonly scope: WsSubscribeScope;
+  readonly instruments?: readonly number[];
+}
+
+export interface WsUnsubscribeFrame {
+  readonly type: "unsubscribe";
+  readonly id: number;
+  readonly scope: WsUnsubscribeScope;
+  readonly instruments?: readonly number[];
+}
+
+export interface WsOpenSessionFrame {
+  readonly type: "openSession";
+  readonly id: number;
+  readonly cod: WsCod;
+}
+
+export interface WsCloseSessionFrame {
+  readonly type: "closeSession";
+}
+
+export interface WsNewOrderFrame {
+  readonly type: "newOrder";
+  readonly reqId: U64String;
+  readonly clOrdId: U64String;
+  readonly instrument: number;
+  readonly side: WsSide;
+  readonly qty: U64String;
+  readonly ordType: WsOrdType;
+  readonly price: U128String;
+  readonly tif: WsTif;
+}
+
+export interface WsCancelOrderFrame {
+  readonly type: "cancelOrder";
+  readonly reqId: U64String;
+  readonly by: WsCancelBy;
+  readonly orderId: U64String;
+  readonly clOrdId: U64String;
+}
+
+export interface WsReplaceOrderFrame {
+  readonly type: "replaceOrder";
+  readonly reqId: U64String;
+  readonly by: WsCancelBy;
+  readonly orderId: U64String;
+  readonly clOrdId: U64String;
+  readonly price: U128String;
+  readonly qty: U64String;
+}
+
+export interface WsReportReplayRequestFrame {
+  readonly type: "reportReplayRequest";
+  readonly reqId: U64String;
+  readonly from: U64String;
+}
+
+export interface WsPlaceTriggerFrame {
+  readonly type: "placeTrigger";
+  readonly reqId: U64String;
+  readonly clOrdId: U64String;
+  readonly instrument: number;
+  readonly side: WsSide;
+  readonly qty: U64String;
+  readonly source: WsTriggerSource;
+  readonly op: WsTriggerOp;
+  readonly level: U128String;
+  readonly ordType: WsOrdType;
+  readonly price: U128String;
+  readonly tif: WsTriggerTif;
+  readonly reduceOnly: boolean;
+  readonly oco: U64String;
+}
+
+export interface WsCancelTriggerFrame {
+  readonly type: "cancelTrigger";
+  readonly reqId: U64String;
+  readonly clOrdId: U64String;
+}
+
+export type WsClientFrame =
+  | WsHelloFrame
+  | WsSubscribeFrame
+  | WsUnsubscribeFrame
+  | WsOpenSessionFrame
+  | WsCloseSessionFrame
+  | WsNewOrderFrame
+  | WsCancelOrderFrame
+  | WsReplaceOrderFrame
+  | WsReportReplayRequestFrame
+  | WsPlaceTriggerFrame
+  | WsCancelTriggerFrame;
+
+export interface WsWelcomeFrame {
+  readonly type: "welcome";
+  readonly feed: number;
+  readonly protocol: number;
+  readonly heartbeatMs: number;
+  readonly snapshotPartLevels?: number;
+  readonly cashDecimals: number;
+  readonly xyzQuantum: DecimalString;
+  readonly account?: number;
+}
+
+export interface WsErrorFrame {
+  readonly type: "error";
+  readonly id?: number;
+  readonly reason: string;
+  readonly instrument?: number;
+  readonly text?: string;
+}
+
+export interface WsSubscribedFrame {
+  readonly type: "subscribed";
+  readonly id: number;
+}
+
+export interface WsDefinitionsEndFrame {
+  readonly type: "definitionsEnd";
+  readonly id: number;
+  readonly defSeq: U64String;
+}
+
+export interface WsInstrumentStatusFrame {
+  readonly type: "instrumentStatus";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly defSeq: U64String;
+  readonly eventT: U64String;
+  readonly instrument: number;
+  readonly status: string;
+}
+
+export interface WsBookSnapshotFrame {
+  readonly type: "bookSnapshot";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly instrument: number;
+  readonly instSeq: U64String;
+  readonly part: number;
+  readonly lastPart: boolean;
+  readonly levels: readonly BookLevel[];
+}
+
+export interface WsBookDeltaFrame {
+  readonly type: "bookDelta";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly instrument: number;
+  readonly instSeq: U64String;
+  readonly part: number;
+  readonly lastPart: boolean;
+  readonly levels: readonly BookLevel[];
+}
+
+export interface WsTradeFrame extends Trade {
+  readonly type: "trade";
+}
+
+export interface WsMarkFrame extends Mark {
+  readonly type: "mark";
+}
+
+export interface WsFundingRateFrame extends Funding {
+  readonly type: "fundingRate";
+}
+
+export interface WsIndexValueFrame {
+  readonly type: "indexValue";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly refSeq: U64String;
+  readonly eventT: U64String;
+  readonly value: DecimalString;
+  readonly stale: boolean;
+}
+
+export interface WsOptionForwardFrame {
+  readonly type: "optionForward";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly refSeq: U64String;
+  readonly eventT: U64String;
+  readonly expiry: U64String;
+  readonly value: DecimalString;
+}
+
+export interface WsFixingFrame {
+  readonly type: "fixing";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly refSeq: U64String;
+  readonly eventT: U64String;
+  readonly expiry: U64String;
+  readonly k: U64String;
+  readonly value: DecimalString;
+}
+
+export interface WsSettlementFrame {
+  readonly type: "settlement";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly refSeq: U64String;
+  readonly eventT: U64String;
+  readonly expiry: U64String;
+  readonly price: DecimalString;
+}
+
+export interface WsRefSnapshotFrame extends RefSnapshot {
+  readonly type: "refSnapshot";
+}
+
+export interface WsReleaseEndFrame {
+  readonly type: "releaseEnd";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface WsHeartbeatFrame {
+  readonly type: "heartbeat";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+}
+
+export interface WsRunStatusFrame {
+  readonly type: "runStatus";
+  readonly k: DecimalString;
+  readonly lagNs: U64String;
+  readonly lateCount: U64String;
+  readonly sealed: boolean;
+}
+
+export interface WsRunEndedFrame {
+  readonly type: "runEnded";
+  readonly feedSeq: U64String;
+}
+
+export interface WsSessionInfoFrame {
+  readonly type: "sessionInfo";
+  readonly id?: number;
+  readonly session: number;
+  readonly account: number;
+  readonly cod: WsCod;
+  readonly cashDecimals: number;
+  readonly xyzQuantum: DecimalString;
+}
+
+export interface WsReportHeader {
+  readonly acctSeq: U64String;
+  readonly seq: U64String;
+  readonly index: number;
+  readonly t: U64String;
+  readonly session: number;
+  readonly replayed: boolean;
+}
+
+export interface WsOrderHeader extends WsReportHeader {
+  readonly orderId: U64String;
+  readonly clOrdId: U64String;
+  readonly instrument: number;
+  readonly side: WsSide;
+  readonly cumQty: U64String;
+  readonly cumCash: I128String;
+  readonly leaves: U64String;
+  readonly status: string;
+}
+
+export interface WsOrderAcceptedFrame extends WsOrderHeader {
+  readonly type: "orderAccepted";
+  readonly reqId?: U64String;
+  readonly reqSession?: number;
+  readonly limit: U128String;
+}
+
+export interface WsOrderRejectedFrame extends WsOrderHeader {
+  readonly type: "orderRejected";
+  readonly reqId?: U64String;
+  readonly reqSession?: number;
+  readonly reason: string;
+  readonly subCode?: number;
+  readonly text?: string;
+}
+
+export interface WsFillFrame extends WsOrderHeader {
+  readonly type: "fill";
+  readonly tradeId: U64String;
+  readonly liquidity: "maker" | "taker";
+  readonly price: U128String;
+  readonly qty: U64String;
+  readonly fee: I128String;
+}
+
+export interface WsOrderDoneFrame extends WsOrderHeader {
+  readonly type: "orderDone";
+  readonly terminal: "filled" | "cancelled";
+  readonly cancelReason?: string;
+}
+
+export interface WsOrderReplacedFrame extends WsOrderHeader {
+  readonly type: "orderReplaced";
+  readonly reqId?: U64String;
+  readonly reqSession?: number;
+  readonly price: U128String;
+  readonly qty: U64String;
+}
+
+export interface WsReplaceRejectedFrame extends WsOrderHeader {
+  readonly type: "replaceRejected";
+  readonly reqId?: U64String;
+  readonly reqSession?: number;
+  readonly reason: string;
+  readonly subCode?: number;
+}
+
+export interface WsCancelRejectedFrame extends WsOrderHeader {
+  readonly type: "cancelRejected";
+  readonly reqId?: U64String;
+  readonly reqSession?: number;
+  readonly reason: string;
+}
+
+export interface WsEdgeRejectFrame {
+  readonly type: "edgeReject";
+  readonly reqId?: U64String;
+  readonly clOrdId?: U64String;
+  readonly orderId?: U64String;
+  readonly reason: string;
+  readonly text?: string;
+}
+
+export interface WsReplayGapFrame {
+  readonly type: "replayGap";
+  readonly oldest: U64String;
+}
+
+export interface WsReplayCompleteFrame {
+  readonly type: "replayComplete";
+  readonly through: U64String;
+  readonly latest: U64String;
+}
+
+export interface WsSessionClosedFrame extends WsReportHeader {
+  readonly type: "sessionClosed";
+  readonly closeReason: string;
+  readonly cancelled: number;
+}
+
+export interface WsTriggerAcceptedFrame extends WsReportHeader {
+  readonly type: "triggerAccepted";
+  readonly reqId?: U64String;
+  readonly reqSession?: number;
+  readonly triggerId: U64String;
+  readonly clOrdId: U64String;
+  readonly instrument: number;
+  readonly side: WsSide;
+  readonly qty: U64String;
+  readonly source: WsTriggerSource;
+  readonly op: WsTriggerOp;
+  readonly level: U128String;
+  readonly ordType: WsOrdType;
+  readonly price: U128String;
+  readonly tif: WsTriggerTif;
+  readonly reduceOnly: boolean;
+  readonly oco: U64String;
+}
+
+export interface WsTriggerRejectedFrame extends WsReportHeader {
+  readonly type: "triggerRejected";
+  readonly reqId?: U64String;
+  readonly reqSession?: number;
+  readonly clOrdId: U64String;
+  readonly reason: string;
+}
+
+export interface WsTriggerFiredFrame extends WsReportHeader {
+  readonly type: "triggerFired";
+  readonly triggerId: U64String;
+  readonly clOrdId: U64String;
+  readonly qty: U64String;
+}
+
+export interface WsTriggerCancelledFrame extends WsReportHeader {
+  readonly type: "triggerCancelled";
+  readonly reqId?: U64String;
+  readonly reqSession?: number;
+  readonly triggerId: U64String;
+  readonly reason: string;
+}
+
+export interface WsTriggerDeferredFrame extends WsReportHeader {
+  readonly type: "triggerDeferred";
+  readonly triggerId: U64String;
+}
+
+export interface WsAdlCloseFrame extends WsReportHeader {
+  readonly type: "adlClose";
+  readonly instrument: number;
+  readonly side: WsSide;
+  readonly lots: U64String;
+  readonly position: SignedLotsString;
+  readonly cash: I128String;
+  readonly atMark: boolean;
+}
+
+export interface WsLiquidationStatusFrame extends WsReportHeader {
+  readonly type: "liquidationStatus";
+  readonly state: string;
+  readonly outcome?: string;
+}
+
+export interface WsAccountSnapshotFrame {
+  readonly type: "accountSnapshot";
+  readonly account: number;
+  readonly cash: I128String;
+  readonly xyz?: I128String;
+  readonly acctSeq?: U64String;
+  readonly [key: string]: unknown;
+}
+
+export interface WsOpenOrderFrame {
+  readonly type: "openOrder";
+  readonly orderId: U64String;
+  readonly clOrdId: U64String;
+  readonly instrument: number;
+  readonly side: WsSide;
+  readonly price: U128String;
+  readonly qty: U64String;
+  readonly leaves: U64String;
+  readonly cumQty: U64String;
+  readonly cumCash: I128String;
+  readonly status: string;
+  readonly session?: number;
+}
+
+export interface WsOpenTriggerFrame extends TriggerRow {
+  readonly type: "openTrigger";
+}
+
+export interface WsPositionFrame {
+  readonly type: "position";
+  readonly instrument: number;
+  readonly lots: SignedLotsString;
+  readonly avgPrice?: DecimalString;
+  readonly [key: string]: unknown;
+}
+
+export interface WsSettledFrame {
+  readonly type: "settled";
+  readonly instrument: number;
+  readonly cash: I128String;
+  readonly [key: string]: unknown;
+}
+
+export interface WsCollateralFrame {
+  readonly type: "collateral";
+  readonly cash: I128String;
+  readonly xyz?: I128String;
+  readonly [key: string]: unknown;
+}
+
+export type WsServerFrame =
+  | WsWelcomeFrame
+  | WsErrorFrame
+  | WsSubscribedFrame
+  | WsDefinitionsEndFrame
+  | InstrumentDefinition
+  | WsInstrumentStatusFrame
+  | WsBookSnapshotFrame
+  | WsBookDeltaFrame
+  | WsTradeFrame
+  | WsMarkFrame
+  | WsFundingRateFrame
+  | WsIndexValueFrame
+  | WsOptionForwardFrame
+  | WsFixingFrame
+  | WsSettlementFrame
+  | WsRefSnapshotFrame
+  | WsReleaseEndFrame
+  | WsHeartbeatFrame
+  | WsRunStatusFrame
+  | WsRunEndedFrame
+  | WsSessionInfoFrame
+  | WsOrderAcceptedFrame
+  | WsOrderRejectedFrame
+  | WsFillFrame
+  | WsOrderDoneFrame
+  | WsOrderReplacedFrame
+  | WsReplaceRejectedFrame
+  | WsCancelRejectedFrame
+  | WsEdgeRejectFrame
+  | WsReplayGapFrame
+  | WsReplayCompleteFrame
+  | WsSessionClosedFrame
+  | WsTriggerAcceptedFrame
+  | WsTriggerRejectedFrame
+  | WsTriggerFiredFrame
+  | WsTriggerCancelledFrame
+  | WsTriggerDeferredFrame
+  | WsAdlCloseFrame
+  | WsLiquidationStatusFrame
+  | WsAccountSnapshotFrame
+  | WsOpenOrderFrame
+  | WsOpenTriggerFrame
+  | WsPositionFrame
+  | WsSettledFrame
+  | WsCollateralFrame;
