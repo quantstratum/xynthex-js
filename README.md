@@ -1,55 +1,121 @@
 <!-- SPDX-License-Identifier: MIT -->
 
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D26.0.0-brightgreen.svg)](https://nodejs.org/)
+[![npm](https://img.shields.io/npm/v/%40quantstratum%2Fxynthex)](https://www.npmjs.com/package/@quantstratum/xynthex)
+[![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-js)](https://github.com/quantstratum/xynthex-js/releases)
+[![Node.js](https://img.shields.io/badge/node-26%2B-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
-[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-success.svg)](./package.json)
-[![Live Venue](https://img.shields.io/badge/live-xynthex.quantstratum.com-brightgreen)](https://xynthex.quantstratum.com)
+[![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/stargazers)
+[![Issues](https://img.shields.io/github/issues/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/issues)
+[![PRs](https://img.shields.io/github/issues-pr/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/pulls)
+[![Live Exchange](https://img.shields.io/badge/live-xynthex.quantstratum.com-brightgreen)](https://xynthex.quantstratum.com)
 
 # xynthex-js
 
-Zero-dependency TypeScript and JavaScript client library (`@quantstratum/xynthex`) for the [Xynthex](https://github.com/quantstratum/xynthex) multi-instrument exchange simulator and live trading laboratory.
+Official zero-dependency TypeScript and JavaScript client library (`@quantstratum/xynthex`) for the [Xynthex](https://github.com/quantstratum/xynthex) multi-instrument exchange simulator and live trading laboratory.
 
-Built for Node.js 26+ using native `fetch`, native `WebSocket`, `node:tls`, `node:crypto`, `DataView`, and `BigInt`, `xynthex-js` provides wire-accurate, strictly typed clients for all five Xynthex gateways with zero floating-point precision loss.
+Built for Node.js 26+ using only platform-native primitives (`fetch`, `WebSocket`, `node:tls`, `node:crypto`, `DataView`, and `BigInt`), `@quantstratum/xynthex` provides wire-accurate, strictly typed clients for all five TLS gateways exposed by Xynthex without floating-point precision loss or third-party runtime dependencies.
+
+## Key Features
+
+- **All Five Xynthex TLS Gateways in One Package**:
+  - **REST API (`RestClient`)**: Read-only `GET` access to `/auth/config` and every `/api/v1/*` route (exchange status, OpenAPI 3.1.0 spec, run metadata, instruments, reference snapshot, marks, funding, L2 books, trades, OHLCV candles, index bars, open triggers, and account equity).
+  - **WebSocket (`WsClient`)**: Real-time market data subscriptions (`instruments`, `all`, `reference`, `definitions`) and full order-entry session lifecycle (`openSession`, `closeSession`, `newOrder`, `cancelOrder`, `replaceOrder`, `reportReplayRequest`, `placeTrigger`, `cancelTrigger`) with async iteration and listener hooks.
+  - **FIX 4.4 (`FixClient`)**: Complete tag-value encoder, streaming checksum-verified decoder, and TLS session client supporting `Logon (35=A)`, `Logout (35=5)`, `Heartbeat (35=0)`, `TestRequest (35=1)`, `NewOrderSingle (35=D)`, `OrderCancelRequest (35=F)`, `OrderCancelReplaceRequest (35=G)`, `SecurityListRequest (35=x)`, and `AccountReportRequest (35=U1)`.
+  - **SBE Market Data (`SbeMdClient`)**: Binary SBE 1.0 (schema `22617` v3) feed client with 4-byte little-endian framing covering all 24 market-data templates (`MdLogon`, `MdSubscribe`, book snapshots/deltas, trades, marks, funding, index, option forwards, fixings, settlements, and definitions).
+  - **SBE Order Entry / FIXP (`SbeOeClient`)**: Low-latency binary order entry over SBE 1.0 (schema `22617` v3, templates `100..129`) wrapped in FIXP session framing (schema `2748` v0, templates `1..18`) and 6-byte big-endian SOFH (`0xEB50`).
+- **Zero Runtime Dependencies**:
+  - Relies exclusively on Node.js 26+ built-in `fetch`, `WebSocket`, `node:tls`, `node:crypto`, `DataView`, and `BigInt`. No `ws`, `axios`, `undici`, or binary-codec packages to audit or bundle.
+- **Exact Numeric & Financial Wire Fidelity**:
+  - Preserves exact 64-bit and 128-bit integer units (`Ticks`, `Lots`, `CashQ`, `BaseQ`) and fixed-point decimals (`Dec128`, `DecimalString`) using `bigint` and decimal digit strings, avoiding IEEE-754 `number` rounding on prices, quantities, and ledger balances.
+- **Strict TypeScript ESM + Declarations**:
+  - Compiled with `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, and strict type-checked ESLint rules, shipping clean ESM modules and `.d.ts` declarations (`@quantstratum/xynthex` and `@quantstratum/xynthex/sbe`).
+- **Unified S1 Reason Codes (`0..31`) & Typed Error Hierarchy**:
+  - Exports the canonical `ReasonCode` map (`0..31`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError`, `ProtocolError`, `SessionError`, `CodecError`).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    App["Trading Bot / App\n(@quantstratum/xynthex)"] --> REST["RestClient\n(native fetch)"]
+    App["Trading Bot / Application\n(@quantstratum/xynthex)"] --> REST["RestClient\n(native fetch)"]
     App --> WS["WsClient\n(native WebSocket)"]
     App --> FIX["FixClient\n(node:tls, FIX 4.4)"]
-    App --> SBEOE["SbeOeClient\n(node:tls, FIXP + SOFH)"]
-    App --> SBEMD["SbeMdClient\n(node:tls, 4B LE)"]
+    App --> SBEMD["SbeMdClient\n(node:tls, SBE 22617 v3)"]
+    App --> SBEOE["SbeOeClient\n(node:tls, FIXP 2748 + SOFH)"]
 
-    REST -->|"HTTPS :443 /api/v1/*"| Venue["Xynthex Exchange\nxynthex.quantstratum.com"]
+    REST -->|"HTTPS :443 /api/v1/* & /auth/config"| Venue["Xynthex Exchange\nxynthex.quantstratum.com"]
     WS -->|"WSS :443 /ws"| Venue
     FIX -->|"TLS :9878"| Venue
-    SBEOE -->|"TLS :9879"| Venue
-    SBEMD -->|"TLS :9880"| Venue
+    SBEMD -->|"TLS :9880 (4B LE)"| Venue
+    SBEOE -->|"TLS :9879 (SOFH 0xEB50)"| Venue
 ```
 
-## Supported Protocols
+## Modules
 
-| Gateway | Client Class | Default Endpoint | Transport | Auth |
+| Module | Role | Key Exports |
+|---|---|---|
+| `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..31`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `SbeSide`, `SbeOrdType`, `SbeTif`, `SbeCod`, `SbeScope`, `WsServerFrame` |
+| `src/errors.ts` | Structured error hierarchy for HTTP, framing, session, and binary codec failures | `XynthexError`, `ApiError`, `ProtocolError`, `SessionError`, `CodecError` |
+| `src/rest.ts` | Native `fetch` REST client for `/auth/config` and all `/api/v1/*` endpoints | `RestClient`, `RestClientOptions`, `DEFAULT_REST_BASE_URL` |
+| `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, handshake, and async iterator | `WsClient`, `WsClientOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES` |
+| `src/fix.ts` | FIX 4.4 tag-value encoder, streaming checksum decoder, and TLS session client | `FixClient`, `FixClientOptions`, `encodeFixMessage`, `decodeFixMessage`, `parseFixMessage`, `FixFrameBuffer` |
+| `src/sbe/codec.ts` | SOFH (`0xEB50`) and 4-byte LE framing, SBE headers, 128-bit integers, and `Dec128` codecs | `SofhFrameBuffer`, `LenPrefixFrameBuffer`, `encodeSofhFrame`, `readDec128`, `writeTicks128`, `SBE_APP_SCHEMA_ID`, `FIXP_SCHEMA_ID` |
+| `src/sbe/fixp.ts` | FIXP session layer (schema `2748` v0, templates `1..18`) encoders and decoders | `FixpTemplate`, `encodeFixpNegotiate`, `encodeFixpEstablish`, `encodeFixpTerminate`, `decodeFixpMessage` |
+| `src/sbe/md.ts` | SBE Market Data (schema `22617` v3, templates `1..24`) codecs and TLS streaming client | `SbeMdClient`, `SbeMdTemplate`, `encodeMdLogon`, `encodeMdSubscribe`, `decodeSbeMdMessage` |
+| `src/sbe/oe.ts` | SBE Order Entry (schema `22617` v3, templates `100..129`) codecs and FIXP TLS client | `SbeOeClient`, `SbeOeTemplate`, `encodeNewOrder`, `encodeCancelOrder`, `decodeSbeOeFrame` |
+
+## Live Public Instance & Endpoints
+
+A public Xynthex venue is hosted at **[https://xynthex.quantstratum.com](https://xynthex.quantstratum.com)**. Sign in with Google OIDC or create a 24-hour guest account in the web terminal to issue a unified Ed25519 API key that works across all five gateways.
+
+| Gateway | Default Endpoint | Transport & Framing | Authentication | Frame Limit |
 |---|---|---|---|---|
-| **REST API** | `RestClient` | `https://xynthex.quantstratum.com/api/v1` | HTTPS (native `fetch`) | `Authorization: Bearer <token>` |
-| **WebSocket** | `WsClient` | `wss://xynthex.quantstratum.com/ws` | WSS (native `WebSocket`) | `token` in `hello` frame |
-| **FIX 4.4** | `FixClient` | `xynthex.quantstratum.com:9878` | FIX 4.4 over `node:tls` | `Username (553)` + `Password (554)` |
-| **SBE Order Entry** | `SbeOeClient` | `xynthex.quantstratum.com:9879` | SBE 1.0 (Schema `22617` v3) + FIXP (`2748` v0), SOFH `0xEB50`, TLS | `Credentials (100)` in FIXP Negotiate & Establish |
-| **SBE Market Data** | `SbeMdClient` | `xynthex.quantstratum.com:9880` | SBE 1.0 (Schema `22617` v3), 4-byte LE prefix, TLS | `token` in `MdLogon (1)` |
+| **Auth Discovery** | `https://xynthex.quantstratum.com/auth/config` | HTTPS JSON (`GET`) | Public (no token required) | HTTP |
+| **REST API** | `https://xynthex.quantstratum.com/api/v1/*` | HTTPS JSON (`GET`, native `fetch`) | `Authorization: Bearer <token>` (public for `/status`, `/openapi.json`) | HTTP |
+| **WebSocket** | `wss://xynthex.quantstratum.com/ws` | WSS JSON text frames (native `WebSocket`) | `token` field in `hello` frame | `65,536` bytes (`MAX_WS_CLIENT_FRAME_BYTES`) |
+| **FIX 4.4 Order Entry** | `xynthex.quantstratum.com:9878` | FIX 4.4 tag-value over `node:tls` | `SenderCompID=ACC<id>`, `Username(553)=<id>`, `Password(554)=<token>` | Checksum-verified FIX stream |
+| **SBE Order Entry / FIXP** | `xynthex.quantstratum.com:9879` | SBE 1.0 (`22617` v3) + FIXP (`2748` v0), 6B BE SOFH `0xEB50` over `node:tls` | `Credentials (100)` in FIXP Negotiate and Establish | `4,096` bytes (`SBE_OE_MAX_FRAME`) |
+| **SBE Market Data** | `xynthex.quantstratum.com:9880` | SBE 1.0 (`22617` v3), 4B LE length prefix over `node:tls` | `token` in `MdLogon (1)` | `65,536` bytes (`SBE_MD_MAX_FRAME`) |
+
+## Exact Units & Wire Numeric Model
+
+Xynthex never uses binary floating-point (`f64`) arithmetic in its matching core, ledger, or margin engine. `@quantstratum/xynthex` mirrors this guarantee end-to-end across all transports:
+
+- **Integer Engine Units (`bigint` / Decimal Digit Strings)**:
+  - Prices (`Ticks`, unsigned 128-bit), order quantities (`Lots`, unsigned 64-bit), signed positions (`SignedLotsString`), cash quanta (`CashQ`, signed 128-bit), base quanta (`BaseQ`, signed 128-bit), sequence numbers, and timestamps (`ns`) are represented as `bigint` in SBE codecs and as decimal strings (`U64String`, `U128String`, `I128String`) in JSON REST and WebSocket payloads.
+  - High-level client methods accept `BigIntInput` (`bigint | string`) and serialize exact base-10 integers on the wire.
+- **Fixed-Point Decimals (`Dec128` / `DecimalString`)**:
+  - Published prices, marks, funding rates, and Greeks use exact decimal strings (`DecimalString`) in REST, WebSocket, and FIX 4.4, and 17-byte `Dec128` composites (`{ lo: bigint, hi: bigint, scale: number }`, representing `mantissa * 10^(-scale)`) in SBE binary frames.
+- **Account Identifiers & Unified Auth**:
+  - Every Ed25519 API key is bound to a monotonic `accountId`. FIX 4.4 automatically derives `SenderCompID` as `ACC<accountId>` unless overridden, and SBE-OE packs `{ account, cod, secret }` into the `Credentials (100)` template.
 
 ## Installation
 
 Requires **Node.js >= 26.0.0** (ESM only, zero runtime dependencies).
 
 ```sh
+# npm
 npm install @quantstratum/xynthex
+
+# pnpm
+pnpm add @quantstratum/xynthex
+```
+
+You can also import SBE codecs and clients directly from the dedicated subpath export:
+
+```ts
+import { SbeOeClient, SbeMdClient, encodeSofhFrame } from "@quantstratum/xynthex/sbe";
 ```
 
 ## Quick Start
 
-### REST API
+Export your unified Xynthex API key before running the examples below:
+
+```sh
+export XYNTHEX_TOKEN="xyn_..."
+```
+
+### 1. REST API
 
 ```ts
 import { RestClient } from "@quantstratum/xynthex";
@@ -57,14 +123,25 @@ import { RestClient } from "@quantstratum/xynthex";
 const rest = new RestClient({
   baseUrl: "https://xynthex.quantstratum.com",
   token: process.env["XYNTHEX_TOKEN"],
+  timeoutMs: 10_000,
 });
 
+const auth = await rest.authConfig();
 const status = await rest.status();
 const { instruments } = await rest.instruments("active");
 const { book } = await rest.book(1);
+const { trades } = await rest.trades(1, { limit: 20 });
+
+console.log({
+  guestEnabled: auth.guestEnabled,
+  runId: status.runId,
+  activeInstruments: instruments.length,
+  bestBid: book.bids?.[0],
+  recentTrades: trades.length,
+});
 ```
 
-### WebSocket
+### 2. WebSocket (Market Data + Order Entry)
 
 ```ts
 import { WsClient } from "@quantstratum/xynthex";
@@ -75,6 +152,8 @@ const ws = new WsClient({
 });
 
 const welcome = await ws.connect();
+console.log("connected to feed", welcome.feed, "account", welcome.account);
+
 ws.subscribe(1, "instruments", [1]);
 ws.openSession(2, "on");
 
@@ -91,13 +170,20 @@ ws.newOrder({
 
 for await (const msg of ws.messages()) {
   if (msg.type === "orderAccepted") {
+    console.log("accepted orderId", msg.orderId);
+    break;
+  }
+  if (msg.type === "orderRejected") {
+    console.error("rejected", msg.reason);
     break;
   }
 }
+
+ws.closeSession();
 await ws.close();
 ```
 
-### FIX 4.4
+### 3. FIX 4.4 Order Entry
 
 ```ts
 import { FixClient } from "@quantstratum/xynthex";
@@ -110,7 +196,9 @@ const fix = new FixClient({
 });
 
 await fix.connect();
-await fix.logon({ heartBtInt: 30, cancelOnDisconnect: true });
+const logon = await fix.logon({ heartBtInt: 30, cancelOnDisconnect: true });
+console.log("fix logon accepted, cashDecimals =", logon.cashDecimals);
+
 fix.newOrderSingle({
   clOrdId: 1001n,
   symbol: "XYZ-USDC",
@@ -120,36 +208,19 @@ fix.newOrderSingle({
   price: "100.00",
   timeInForce: "1",
 });
-await fix.logout();
+
+for await (const msg of fix.messages()) {
+  if (msg.kind === "executionReport") {
+    console.log("execReport", msg.orderId, msg.execType, msg.ordStatus);
+    break;
+  }
+}
+
+fix.logout("normal shutdown");
+fix.close();
 ```
 
-### SBE Order Entry (FIXP)
-
-```ts
-import { SbeOeClient, SbeSide, SbeOrdType, SbeTif } from "@quantstratum/xynthex";
-
-const oe = new SbeOeClient({
-  host: "xynthex.quantstratum.com",
-  port: 9879,
-  account: 42,
-  secret: process.env["XYNTHEX_TOKEN"] ?? "",
-  cod: 1,
-});
-
-await oe.connect();
-oe.newOrder({
-  clOrdId: 1001n,
-  instrument: 1,
-  side: SbeSide.Buy,
-  qty: 10n,
-  ordType: SbeOrdType.Limit,
-  price: 10000n,
-  tif: SbeTif.Gtc,
-});
-await oe.terminate();
-```
-
-### SBE Market Data
+### 4. SBE Market Data
 
 ```ts
 import { SbeMdClient, SbeScope } from "@quantstratum/xynthex";
@@ -161,14 +232,54 @@ const md = new SbeMdClient({
 });
 
 const ack = await md.connect();
+console.log("sbe-md logon ack, protocolVersion =", ack.protocolVersion, "cashDecimals =", ack.cashDecimals);
+
 md.subscribe(1, SbeScope.Instruments, [1]);
 
 for await (const msg of md.messages()) {
   if (msg.kind === "bookSnapshot") {
+    console.log("snapshot instrument", msg.instrument, "levels", msg.levels.length, "lastPart", msg.lastPart);
     break;
   }
 }
-await md.close();
+
+md.close();
+```
+
+### 5. SBE Order Entry (FIXP + SOFH)
+
+```ts
+import { SbeOeClient, SbeCod, SbeSide, SbeOrdType, SbeTif } from "@quantstratum/xynthex";
+
+const oe = new SbeOeClient({
+  host: "xynthex.quantstratum.com",
+  port: 9879,
+  account: 42,
+  secret: process.env["XYNTHEX_TOKEN"] ?? "",
+  cod: SbeCod.On,
+});
+
+const session = await oe.connect();
+console.log("fixp established, nextSeqNo =", session.nextSeqNo);
+
+oe.newOrder({
+  clOrdId: 1001n,
+  instrument: 1,
+  side: SbeSide.Buy,
+  qty: 10n,
+  ordType: SbeOrdType.Limit,
+  price: 10000n,
+  tif: SbeTif.Gtc,
+});
+
+for await (const ev of oe.events()) {
+  if (ev.layer === "app" && ev.message.kind === "orderAccepted") {
+    console.log("accepted orderId =", ev.message.orderId);
+    break;
+  }
+}
+
+oe.terminate();
 ```
 
 ## Repository Layout
@@ -176,25 +287,31 @@ await md.close();
 ```text
 xynthex-js/
 ├── src/
-│   ├── index.ts          # Public barrel exports
+│   ├── index.ts          # Public barrel exports (@quantstratum/xynthex)
 │   ├── types.ts          # Exact wire types, enums, and ReasonCode (0..31)
 │   ├── errors.ts         # Typed XynthexError hierarchy
 │   ├── rest.ts           # Native fetch REST client (/api/v1/* + /auth/config)
 │   ├── ws.ts             # Native WebSocket client (/ws)
 │   ├── fix.ts            # FIX 4.4 encoder, decoder, and TLS client
 │   └── sbe/
-│       ├── index.ts      # SBE barrel exports
+│       ├── index.ts      # SBE subpath barrel exports (@quantstratum/xynthex/sbe)
 │       ├── codec.ts      # SOFH, 4B LE framing, SBE header, 128-bit & Dec128 codecs
 │       ├── fixp.ts       # FIXP session schema 2748 v0 templates (1..18)
 │       ├── md.ts         # SBE-MD schema 22617 v3 templates (1..24) & TLS client
 │       └── oe.ts         # SBE-OE schema 22617 v3 templates (100..129) & FIXP TLS client
-├── tests/                # Comprehensive Vitest unit and wire-fidelity suite
+├── tests/
+│   ├── rest.test.ts      # REST client unit and error-handling tests
+│   ├── ws.test.ts        # WebSocket framing, handshake, and order-entry tests
+│   ├── fix.test.ts       # FIX 4.4 wire encoding, checksum, and session tests
+│   └── sbe.test.ts       # SOFH, FIXP, Dec128, SBE-MD, and SBE-OE wire-fidelity tests
 ├── rules/
 │   └── global_rules.md   # Engineering and code quality rules
 ├── Makefile              # lint, typecheck, build, test, and pre-push targets
 ├── package.json          # Zero-dependency ESM package configuration
 ├── tsconfig.json         # Strict TypeScript compiler configuration
-└── eslint.config.mjs     # Strict type-checked ESLint configuration
+├── tsconfig.build.json   # Declaration and ESM emission build configuration
+├── eslint.config.mjs     # Strict type-checked ESLint configuration
+└── vitest.config.ts      # Vitest test runner configuration
 ```
 
 ## Building & Verification
@@ -203,7 +320,20 @@ xynthex-js/
 make pre-push
 ```
 
-`make pre-push` runs ESLint (`npm run lint`), TypeScript typechecking (`npm run typecheck`), ESM + declaration build (`npm run build`), and the Vitest suite (`npm test`).
+`make pre-push` runs the complete local quality gate in order:
+
+1. `npm run lint` (strict type-checked ESLint)
+2. `npm run typecheck` (`tsc --noEmit`)
+3. `npm run build` (`tsc -p tsconfig.build.json`, emitting ESM + `.d.ts` into `dist/`)
+4. `npm test` (Vitest unit and wire-fidelity test suite)
+
+## Documentation
+
+- [Xynthex Exchange Repository](https://github.com/quantstratum/xynthex)
+- [Live Xynthex Trading Terminal](https://xynthex.quantstratum.com)
+- [Live OpenAPI 3.1.0 Specification](https://xynthex.quantstratum.com/api/v1/openapi.json)
+- [Engineering Rules](./rules/global_rules.md)
+- [npm Package (`@quantstratum/xynthex`)](https://www.npmjs.com/package/@quantstratum/xynthex)
 
 ## License
 
@@ -215,5 +345,5 @@ MIT; see [LICENSE](./LICENSE).
 - **Email:** joaquin.bejar@quantstratum.com
 - **Telegram:** `@joaquin_bejar`
 - **Repository:** https://github.com/quantstratum/xynthex-js
-- **Exchange:** https://xynthex.quantstratum.com
+- **npm:** https://www.npmjs.com/package/@quantstratum/xynthex
 - **Web:** https://quantstratum.com

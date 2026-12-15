@@ -5,9 +5,15 @@
   "license": "MIT",
   "author": "Joaquin Bejar Garcia <joaquin.bejar@quantstratum.com>",
   "homepage": "https://xynthex.quantstratum.com",
+  "bugs": {
+    "url": "https://github.com/quantstratum/xynthex-js/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/quantstratum/xynthex-js.git"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "type": "module",
   "engines": {
