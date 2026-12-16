@@ -41,7 +41,7 @@ export interface Dec128 {
 }
 
 /**
- * Unified Xynthex S1 reason codes (`0..31`) shared across REST, WebSocket, FIX 4.4, and SBE.
+ * Unified Xynthex S1 reason codes (`0..33`) shared across REST, WebSocket, FIX 4.4, and SBE.
  */
 export const ReasonCode = {
   UnknownInstrument: 0,
@@ -76,6 +76,8 @@ export const ReasonCode = {
   UnknownAccount: 29,
   NotExternal: 30,
   ReduceOnly: 31,
+  PostOnlyWouldCross: 32,
+  ReduceOnlyWouldIncrease: 33,
 } as const;
 
 export type ReasonCodeValue = (typeof ReasonCode)[keyof typeof ReasonCode];
@@ -113,10 +115,12 @@ export const REASON_CODE_NAMES: Readonly<Record<number, string>> = {
   [ReasonCode.UnknownAccount]: "UnknownAccount",
   [ReasonCode.NotExternal]: "NotExternal",
   [ReasonCode.ReduceOnly]: "ReduceOnly",
+  [ReasonCode.PostOnlyWouldCross]: "PostOnlyWouldCross",
+  [ReasonCode.ReduceOnlyWouldIncrease]: "ReduceOnlyWouldIncrease",
 };
 
 /**
- * Look up the canonical S1 reason name for a numeric code (`0..31`).
+ * Look up the canonical S1 reason name for a numeric code (`0..33`).
  */
 export function reasonCodeName(code: number): string | undefined {
   return REASON_CODE_NAMES[code];
@@ -236,8 +240,31 @@ export const SbeCancelReason = {
   AutoDeleverage: 7,
   ReplaceRejected: 8,
   SessionClose: 9,
+  ReduceOnly: 10,
 } as const;
 export type SbeCancelReasonValue = (typeof SbeCancelReason)[keyof typeof SbeCancelReason];
+
+export const EXEC_INST_POST_ONLY = 0x01;
+export const EXEC_INST_REDUCE_ONLY = 0x02;
+
+export const MassCancelScope = {
+  All: 0,
+  Instrument: 1,
+} as const;
+export type MassCancelScopeValue = (typeof MassCancelScope)[keyof typeof MassCancelScope];
+
+export const MassCancelSide = {
+  Buy: 0,
+  Sell: 1,
+  Both: 2,
+} as const;
+export type MassCancelSideValue = (typeof MassCancelSide)[keyof typeof MassCancelSide];
+
+export const MassCancelOutcome = {
+  Applied: 0,
+  Rejected: 1,
+} as const;
+export type MassCancelOutcomeValue = (typeof MassCancelOutcome)[keyof typeof MassCancelOutcome];
 
 export const SbeCloseReason = {
   Logout: 0,
@@ -619,6 +646,103 @@ export interface IndexQuery {
   readonly segment?: string;
 }
 
+export interface NewOrderBody {
+  readonly clOrdId: BigIntInput;
+  readonly instrument: number;
+  readonly side: WsSide;
+  readonly qty: BigIntInput;
+  readonly ordType: WsOrdType;
+  readonly price?: BigIntInput | null;
+  readonly tif?: WsTif | null;
+  readonly postOnly?: boolean;
+  readonly reduceOnly?: boolean;
+}
+
+export interface ReplaceBody {
+  readonly price: BigIntInput;
+  readonly qty: BigIntInput;
+}
+
+export interface PlaceTriggerBody {
+  readonly clOrdId: BigIntInput;
+  readonly instrument: number;
+  readonly side: WsSide;
+  readonly qty: BigIntInput;
+  readonly source: WsTriggerSource;
+  readonly op: WsTriggerOp;
+  readonly level: BigIntInput;
+  readonly ordType: WsOrdType;
+  readonly price?: BigIntInput | null;
+  readonly tif?: WsTif | null;
+  readonly reduceOnly?: boolean;
+  readonly oco?: BigIntInput | null;
+}
+
+export interface MassCancelQuery {
+  readonly instrument?: number;
+  readonly side?: WsSide;
+  readonly triggers?: boolean;
+}
+
+export interface FillsQuery {
+  readonly from?: BigIntInput;
+  readonly limit?: number;
+}
+
+export interface OpenOrder {
+  readonly orderId: U64String;
+  readonly clOrdId: U64String;
+  readonly session: number;
+  readonly instrument: number;
+  readonly side: WsSide;
+  readonly price: U128String;
+  readonly leaves: U64String;
+  readonly cumQty: U64String;
+  readonly status: "new" | "partiallyFilled";
+}
+
+export interface OrdersAnswer {
+  readonly orders: readonly OpenOrder[];
+}
+
+export interface OrderView {
+  readonly order: OpenOrder | null;
+  readonly reports: readonly Record<string, unknown>[];
+}
+
+export interface OrderAnswer {
+  readonly outcome: "accepted" | "rejected" | "pending";
+  readonly reason?: string;
+  readonly orderId?: U64String;
+  readonly clOrdId?: U64String;
+  readonly triggerId?: U64String;
+  readonly status?: string;
+  readonly cumQty?: U64String;
+  readonly leaves?: U64String;
+  readonly reports: readonly Record<string, unknown>[];
+}
+
+export interface MassCancelAnswer {
+  readonly outcome: "accepted" | "rejected" | "pending";
+  readonly reason?: string;
+  readonly orders?: number;
+  readonly triggersCancelled?: number;
+  readonly reports: readonly Record<string, unknown>[];
+}
+
+export interface FillsAnswer {
+  readonly fills: readonly Record<string, unknown>[];
+  readonly through: U64String;
+  readonly latest: U64String;
+  readonly oldest?: U64String;
+}
+
+export interface SessionAnswer {
+  readonly session: number | null;
+  readonly cod: string | null;
+  readonly closed?: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // WebSocket Wire Types (Client -> Server & Server -> Client)
 // ---------------------------------------------------------------------------
@@ -633,6 +757,18 @@ export type WsTriggerTif = WsTif | "";
 export type WsCancelBy = "orderId" | "clOrdId";
 export type WsTriggerSource = "last" | "mark" | "index";
 export type WsTriggerOp = "atOrAbove" | "atOrBelow";
+export type WsCancelReason =
+  | "requested"
+  | "iocRemainder"
+  | "engineAbort"
+  | "residualRefused"
+  | "selfTradePrevention"
+  | "massCancel"
+  | "liquidation"
+  | "autoDeleverage"
+  | "replaceRejected"
+  | "sessionClose"
+  | "reduceOnly";
 
 export interface WsHelloFrame {
   readonly type: "hello";
@@ -674,6 +810,8 @@ export interface WsNewOrderFrame {
   readonly ordType: WsOrdType;
   readonly price: U128String;
   readonly tif: WsTif;
+  readonly postOnly?: boolean;
+  readonly reduceOnly?: boolean;
 }
 
 export interface WsCancelOrderFrame {
@@ -723,6 +861,14 @@ export interface WsCancelTriggerFrame {
   readonly clOrdId: U64String;
 }
 
+export interface WsMassCancelFrame {
+  readonly type: "massCancel";
+  readonly reqId: U64String;
+  readonly instrument?: number | null;
+  readonly side?: WsSide | null;
+  readonly triggers?: boolean;
+}
+
 export type WsClientFrame =
   | WsHelloFrame
   | WsSubscribeFrame
@@ -734,7 +880,8 @@ export type WsClientFrame =
   | WsReplaceOrderFrame
   | WsReportReplayRequestFrame
   | WsPlaceTriggerFrame
-  | WsCancelTriggerFrame;
+  | WsCancelTriggerFrame
+  | WsMassCancelFrame;
 
 export interface WsWelcomeFrame {
   readonly type: "welcome";
@@ -938,7 +1085,7 @@ export interface WsFillFrame extends WsOrderHeader {
 export interface WsOrderDoneFrame extends WsOrderHeader {
   readonly type: "orderDone";
   readonly terminal: "filled" | "cancelled";
-  readonly cancelReason?: string;
+  readonly cancelReason?: WsCancelReason;
 }
 
 export interface WsOrderReplacedFrame extends WsOrderHeader {
@@ -1035,6 +1182,27 @@ export interface WsTriggerCancelledFrame extends WsReportHeader {
 export interface WsTriggerDeferredFrame extends WsReportHeader {
   readonly type: "triggerDeferred";
   readonly triggerId: U64String;
+}
+
+export interface WsMassCancelReportFrame extends WsReportHeader {
+  readonly type: "massCancelReport";
+  readonly reqRef: U64String;
+  readonly reqSession: number;
+  readonly instrument: number | null;
+  readonly side: WsSide | null;
+  readonly triggers: boolean;
+  readonly orders: number;
+  readonly triggersCancelled: number;
+}
+
+export interface WsMassCancelRejectedFrame extends WsReportHeader {
+  readonly type: "massCancelRejected";
+  readonly reqRef: U64String;
+  readonly reqSession: number;
+  readonly instrument: number | null;
+  readonly side: WsSide | null;
+  readonly triggers: boolean;
+  readonly reason: string;
 }
 
 export interface WsAdlCloseFrame extends WsReportHeader {
@@ -1156,6 +1324,8 @@ export type WsServerFrame =
   | WsTriggerFiredFrame
   | WsTriggerCancelledFrame
   | WsTriggerDeferredFrame
+  | WsMassCancelReportFrame
+  | WsMassCancelRejectedFrame
   | WsAdlCloseFrame
   | WsLiquidationStatusFrame
   | WsAccountSnapshotFrame

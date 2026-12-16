@@ -339,7 +339,7 @@ function decodeBookLevels(
 }
 
 /**
- * Decode an SBE-MD message (Schema `22617`, Version `3`, Templates `1`..`24`).
+ * Decode an SBE-MD message (Schema `22617`, Version `4`, Templates `1`..`24`).
  */
 export function decodeSbeMdMessage(buf: Uint8Array): SbeMdMessage {
   const hdr = readSbeHeader(buf, 0);

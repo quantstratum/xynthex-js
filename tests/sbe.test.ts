@@ -4,17 +4,24 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
   CodecError,
+  EXEC_INST_POST_ONLY,
+  EXEC_INST_REDUCE_ONLY,
   FIXP_SCHEMA_ID,
   FIXP_SCHEMA_VERSION,
   FixpFlowType,
   FixpTemplate,
   LenPrefixFrameBuffer,
+  MassCancelOutcome,
+  MassCancelScope,
+  MassCancelSide,
   ProtocolError,
+  ReasonCode,
   SBE_APP_SCHEMA_ID,
   SBE_APP_SCHEMA_VERSION,
   SBE_HEADER_LENGTH,
   SOFH_ENCODING_SBE_LE,
   SbeCancelBy,
+  SbeCancelReason,
   SbeCod,
   SbeMdClient,
   SbeMdTemplate,
@@ -49,6 +56,7 @@ import {
   encodeFixpTerminate,
   encodeFixpUnsequencedHeartbeat,
   encodeLenPrefixFrame,
+  encodeMassCancel,
   encodeMdLogon,
   encodeMdSubscribe,
   encodeMdUnsubscribe,
@@ -209,7 +217,7 @@ describe("FIXP session schema 2748 v0 templates", () => {
   });
 });
 
-describe("SBE-MD schema 22617 v3 templates & SbeMdClient", () => {
+describe("SBE-MD schema 22617 v4 templates & SbeMdClient", () => {
   it("encodes/decodes MdLogon (1), Subscribe (4), Unsubscribe (5) with exact offsets", () => {
     const logon = encodeMdLogon("my-md-token");
     expect(readSbeHeader(logon)).toEqual({
@@ -363,8 +371,9 @@ describe("SBE-MD schema 22617 v3 templates & SbeMdClient", () => {
   });
 });
 
-describe("SBE-OE schema 22617 v3 templates & SbeOeClient", () => {
-  it("encodes and decodes client order/trigger templates (100..106) with exact block lengths", () => {
+describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
+  it("encodes and decodes client order/trigger/mass-cancel templates (100..107) with exact block lengths", () => {
+    expect(SBE_APP_SCHEMA_VERSION).toBe(4);
     const no = encodeNewOrder({
       clOrdId: 1001n,
       instrument: 1,
@@ -374,7 +383,8 @@ describe("SBE-OE schema 22617 v3 templates & SbeOeClient", () => {
       price: 10000n,
       tif: SbeTif.Gtc,
     });
-    expect(readSbeHeader(no).blockLength).toBe(39);
+    expect(readSbeHeader(no).blockLength).toBe(40);
+    expect(readSbeHeader(no).version).toBe(4);
     expect(decodeSbeOeMessage(no)).toEqual({
       kind: "newOrder",
       clOrdId: 1001n,
@@ -384,6 +394,70 @@ describe("SBE-OE schema 22617 v3 templates & SbeOeClient", () => {
       ordType: SbeOrdType.Limit,
       price: 10000n,
       tif: SbeTif.Gtc,
+      execInst: 0,
+    });
+
+    const noExec = encodeNewOrder({
+      clOrdId: 1002n,
+      instrument: 1,
+      side: SbeSide.Sell,
+      qty: 5n,
+      ordType: SbeOrdType.Limit,
+      price: 10200n,
+      tif: SbeTif.Gtc,
+      execInst: EXEC_INST_POST_ONLY | EXEC_INST_REDUCE_ONLY,
+    });
+    expect(decodeSbeOeMessage(noExec)).toEqual({
+      kind: "newOrder",
+      clOrdId: 1002n,
+      instrument: 1,
+      side: SbeSide.Sell,
+      qty: 5n,
+      ordType: SbeOrdType.Limit,
+      price: 10200n,
+      tif: SbeTif.Gtc,
+      execInst: 0x03,
+    });
+
+    // Backwards-compatible v3 NewOrder (blockLength = 39) decodes with execInst = 0
+    const v3No = new Uint8Array(SBE_HEADER_LENGTH + 39);
+    writeSbeHeader(v3No, 0, {
+      blockLength: 39,
+      templateId: SbeOeTemplate.NewOrder,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 3,
+    });
+    v3No.set(no.subarray(SBE_HEADER_LENGTH, SBE_HEADER_LENGTH + 39), SBE_HEADER_LENGTH);
+    expect(decodeSbeOeMessage(v3No)).toEqual({
+      kind: "newOrder",
+      clOrdId: 1001n,
+      instrument: 1,
+      side: SbeSide.Buy,
+      qty: 10n,
+      ordType: SbeOrdType.Limit,
+      price: 10000n,
+      tif: SbeTif.Gtc,
+      execInst: 0,
+    });
+
+    const mc = encodeMassCancel({
+      scope: MassCancelScope.Instrument,
+      instrument: 7,
+      side: MassCancelSide.Buy,
+      triggers: true,
+    });
+    expect(readSbeHeader(mc)).toEqual({
+      blockLength: 7,
+      templateId: SbeOeTemplate.MassCancel,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 4,
+    });
+    expect(decodeSbeOeMessage(mc)).toEqual({
+      kind: "massCancel",
+      scope: MassCancelScope.Instrument,
+      instrument: 7,
+      side: MassCancelSide.Buy,
+      triggers: true,
     });
 
     const cxl = encodeCancelOrder({ by: SbeCancelBy.OrderId, orderId: 9001n, clOrdId: 0n });
@@ -477,6 +551,73 @@ describe("SBE-OE schema 22617 v3 templates & SbeOeClient", () => {
     expect(() => decodeSbeOeMessage(fillBuf.subarray(0, 20))).toThrow(CodecError);
   });
 
+  it("decodes MassCancelReport (130) and OrderDone (114) with ReduceOnly cancelReason", () => {
+    const mcr = new Uint8Array(SBE_HEADER_LENGTH + 63);
+    writeSbeHeader(mcr, 0, {
+      blockLength: 63,
+      templateId: SbeOeTemplate.MassCancelReport,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: SBE_APP_SCHEMA_VERSION,
+    });
+    const mv = viewOf(mcr);
+    const b = SBE_HEADER_LENGTH;
+    mv.setBigUint64(b, 50n, true); // acctSeq
+    mv.setBigUint64(b + 8, 500n, true); // seq
+    mv.setUint32(b + 16, 1, true); // index
+    mv.setBigUint64(b + 20, 1700000000n, true); // t
+    mv.setUint32(b + 28, 4, true); // session
+    mv.setUint8(b + 32, 0); // replayed
+    mv.setBigUint64(b + 33, 9n, true); // reqRef
+    mv.setUint32(b + 41, 4, true); // reqSession
+    mv.setUint8(b + 45, MassCancelScope.Instrument);
+    mv.setUint32(b + 46, 7, true); // instrument
+    mv.setUint8(b + 50, MassCancelSide.Sell);
+    mv.setUint8(b + 51, 1); // triggers
+    mv.setUint8(b + 52, MassCancelOutcome.Applied);
+    mv.setUint32(b + 53, 3, true); // orders
+    mv.setUint32(b + 57, 2, true); // triggersCancelled
+    mv.setUint16(b + 61, ReasonCode.PostOnlyWouldCross, true); // reason
+
+    const decoded = decodeSbeOeMessage(mcr);
+    expect(decoded).toEqual({
+      kind: "massCancelReport",
+      acctSeq: 50n,
+      seq: 500n,
+      index: 1,
+      t: 1700000000n,
+      session: 4,
+      replayed: false,
+      reqRef: 9n,
+      reqSession: 4,
+      scope: MassCancelScope.Instrument,
+      instrument: 7,
+      side: MassCancelSide.Sell,
+      triggers: true,
+      outcome: MassCancelOutcome.Applied,
+      orders: 3,
+      triggersCancelled: 2,
+      reason: ReasonCode.PostOnlyWouldCross,
+    });
+    expect(() => decodeSbeOeMessage(mcr.subarray(0, SBE_HEADER_LENGTH + 62))).toThrow(CodecError);
+
+    // OrderDone (114) with cancelReason = ReduceOnly (10)
+    const done = new Uint8Array(SBE_HEADER_LENGTH + 89);
+    writeSbeHeader(done, 0, {
+      blockLength: 89,
+      templateId: SbeOeTemplate.OrderDone,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: SBE_APP_SCHEMA_VERSION,
+    });
+    const dv = viewOf(done);
+    dv.setUint8(b + 87, 1); // Cancelled
+    dv.setUint8(b + 88, SbeCancelReason.ReduceOnly);
+    const decDone = decodeSbeOeMessage(done);
+    expect(decDone.kind).toBe("orderDone");
+    if (decDone.kind === "orderDone") {
+      expect(decDone.cancelReason).toBe(10);
+    }
+  });
+
   it("completes SbeOeClient FIXP Negotiate -> Establish handshake over mock Duplex", async () => {
     const sid = new Uint8Array(16).fill(0x33);
     const duplex = new PassThrough();
@@ -538,10 +679,17 @@ describe("SBE-OE schema 22617 v3 templates & SbeOeClient", () => {
       ordType: SbeOrdType.Limit,
       price: 10000n,
       tif: SbeTif.Gtc,
+      execInst: EXEC_INST_POST_ONLY,
     });
     expect(seq).toBe(1n);
+    const mcSeq = client.massCancel({
+      scope: MassCancelScope.All,
+      side: MassCancelSide.Both,
+      triggers: true,
+    });
+    expect(mcSeq).toBe(2n);
     client.terminate(0, "done");
 
-    expect(sentFrames).toHaveLength(4); // Negotiate, Establish, NewOrder, Terminate
+    expect(sentFrames).toHaveLength(5); // Negotiate, Establish, NewOrder, MassCancel, Terminate
   });
 });

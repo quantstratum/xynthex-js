@@ -225,6 +225,159 @@ describe("WsClient & WebSocket frames", () => {
     }
   });
 
+  it("sends postOnly/reduceOnly on newOrder only when true and supports massCancel + v1.1.4 server frames", async () => {
+    const client = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      WebSocketImpl: MockWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+    const connectPromise = client.connect();
+    const sock = MockWebSocket.lastInstance;
+    expect(sock).toBeDefined();
+    if (sock === undefined) {
+      return;
+    }
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      type: "welcome",
+      feed: 1,
+      protocol: 1,
+      heartbeatMs: 5000,
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await connectPromise;
+
+    client.newOrder({
+      reqId: 1n,
+      clOrdId: 101n,
+      instrument: 1,
+      side: "buy",
+      qty: 5n,
+      ordType: "limit",
+      price: 10000n,
+      tif: "gtc",
+      postOnly: false,
+      reduceOnly: false,
+    });
+    client.newOrder({
+      reqId: 2n,
+      clOrdId: 102n,
+      instrument: 1,
+      side: "sell",
+      qty: 5n,
+      ordType: "limit",
+      price: 10100n,
+      tif: "gtc",
+      postOnly: true,
+      reduceOnly: true,
+    });
+    client.massCancel({ reqId: 3n, instrument: 1, side: "buy", triggers: true });
+    client.massCancel({ reqId: 4n });
+
+    const sent = sock.sent.slice(1).map((s) => JSON.parse(s) as Record<string, unknown>);
+    expect("postOnly" in (sent[0] ?? {})).toBe(false);
+    expect("reduceOnly" in (sent[0] ?? {})).toBe(false);
+    expect(sent[1]).toEqual({
+      type: "newOrder",
+      reqId: "2",
+      clOrdId: "102",
+      instrument: 1,
+      side: "sell",
+      qty: "5",
+      ordType: "limit",
+      price: "10100",
+      tif: "gtc",
+      postOnly: true,
+      reduceOnly: true,
+    });
+    expect(sent[2]).toEqual({
+      type: "massCancel",
+      reqId: "3",
+      instrument: 1,
+      side: "buy",
+      triggers: true,
+    });
+    expect(sent[3]).toEqual({
+      type: "massCancel",
+      reqId: "4",
+    });
+
+    const report = decodeWsFrame(
+      JSON.stringify({
+        type: "massCancelReport",
+        acctSeq: "20",
+        seq: "100",
+        index: 0,
+        t: "1700000000",
+        session: 4,
+        replayed: false,
+        reqRef: "3",
+        reqSession: 4,
+        instrument: 1,
+        side: "buy",
+        triggers: true,
+        orders: 2,
+        triggersCancelled: 1,
+      }),
+    );
+    expect(report.type).toBe("massCancelReport");
+    if (report.type === "massCancelReport") {
+      expect(report.orders).toBe(2);
+      expect(report.triggersCancelled).toBe(1);
+    }
+
+    const rejected = decodeWsFrame(
+      JSON.stringify({
+        type: "massCancelRejected",
+        acctSeq: "21",
+        seq: "101",
+        index: 0,
+        t: "1700000001",
+        session: 4,
+        replayed: false,
+        reqRef: "4",
+        reqSession: 4,
+        instrument: null,
+        side: null,
+        triggers: false,
+        reason: "NotAuthorized",
+      }),
+    );
+    expect(rejected.type).toBe("massCancelRejected");
+    if (rejected.type === "massCancelRejected") {
+      expect(rejected.reason).toBe("NotAuthorized");
+    }
+
+    const done = decodeWsFrame(
+      JSON.stringify({
+        type: "orderDone",
+        acctSeq: "22",
+        seq: "102",
+        index: 0,
+        t: "1700000002",
+        session: 4,
+        replayed: false,
+        orderId: "9001",
+        clOrdId: "102",
+        instrument: 1,
+        side: "sell",
+        cumQty: "0",
+        cumCash: "0",
+        leaves: "0",
+        status: "cancelled",
+        terminal: "cancelled",
+        cancelReason: "reduceOnly",
+      }),
+    );
+    expect(done.type).toBe("orderDone");
+    if (done.type === "orderDone") {
+      expect(done.cancelReason).toBe("reduceOnly");
+    }
+
+    await client.close();
+  });
+
   it("rejects connect with SessionError on server error frame", async () => {
     const client = new WsClient({
       url: "wss://example.test/ws",

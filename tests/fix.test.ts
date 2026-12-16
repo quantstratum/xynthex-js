@@ -223,4 +223,160 @@ describe("FIX 4.4 codec and FixClient", () => {
 
     client.close();
   });
+
+  it("supports v1.1.4 ExecInst (6 / E / 6 E), OcoGroup (20021), OrderMassCancelRequest (q), and OrderMassCancelReport (r)", async () => {
+    const duplex = new PassThrough();
+    const written: Uint8Array[] = [];
+    duplex._write = (chunk: Buffer, _enc, cb): void => {
+      written.push(new Uint8Array(chunk));
+      cb();
+    };
+
+    const client = new FixClient({
+      accountId: 42,
+      token: "ed25519-tok",
+      connectTransport: () => Promise.resolve(duplex),
+    });
+    await client.connect();
+
+    client.newOrderSingle({
+      clOrdId: 700n,
+      symbol: "XYZ-USDC",
+      side: "1",
+      orderQty: 10n,
+      ordType: "2",
+      price: "100.00",
+      timeInForce: "1",
+      execInst: "6 E",
+    });
+    client.newOrderSingle({
+      clOrdId: 701n,
+      securityId: 1,
+      side: "2",
+      orderQty: 5n,
+      ordType: "3",
+      stopPx: "95.00",
+      triggerSource: "2",
+      execInst: "E",
+      ocoGroup: 88n,
+    });
+    client.massCancelRequest({
+      clOrdId: 702n,
+      massCancelRequestType: "1",
+      securityId: 1,
+      side: "1",
+    });
+    client.massCancelRequest({
+      clOrdId: 703n,
+      massCancelRequestType: "7",
+    });
+
+    expect(written).toHaveLength(4);
+    const nos1 = decodeFixMessage(written[0] ?? new Uint8Array());
+    expect(nos1.get(18)).toBe("6 E");
+
+    const nos2 = decodeFixMessage(written[1] ?? new Uint8Array());
+    expect(nos2.get(18)).toBe("E");
+    expect(nos2.get(20021)).toBe("88");
+
+    const mc1 = decodeFixMessage(written[2] ?? new Uint8Array());
+    expect(mc1.msgType).toBe("q");
+    expect(mc1.get(11)).toBe("702");
+    expect(mc1.get(530)).toBe("1");
+    expect(mc1.get(48)).toBe("1");
+    expect(mc1.get(22)).toBe("8");
+    expect(mc1.get(54)).toBe("1");
+
+    const mc2 = decodeFixMessage(written[3] ?? new Uint8Array());
+    expect(mc2.msgType).toBe("q");
+    expect(mc2.get(11)).toBe("703");
+    expect(mc2.get(530)).toBe("7");
+    expect(mc2.get(54)).toBeUndefined();
+
+    const rptOk = decodeFixMessage(
+      encodeFixMessage(
+        {
+          msgType: "r",
+          msgSeqNum: 10,
+          senderCompId: "XYNTHEX",
+          targetCompId: "ACC42",
+        },
+        [
+          { tag: 11, value: "702" },
+          { tag: 37, value: "NONE" },
+          { tag: 530, value: "1" },
+          { tag: 531, value: "1" },
+          { tag: 533, value: "4" },
+          { tag: 48, value: "1" },
+          { tag: 22, value: "8" },
+          { tag: 54, value: "1" },
+          { tag: 20002, value: "55" },
+          { tag: 20006, value: "9" },
+        ],
+      ),
+    );
+    const parsedOk = parseFixMessage(rptOk);
+    expect(parsedOk.kind).toBe("orderMassCancelReport");
+    if (parsedOk.kind === "orderMassCancelReport") {
+      expect(parsedOk.clOrdId).toBe("702");
+      expect(parsedOk.orderId).toBe("NONE");
+      expect(parsedOk.massCancelRequestType).toBe("1");
+      expect(parsedOk.massCancelResponse).toBe("1");
+      expect(parsedOk.totalAffectedOrders).toBe(4);
+      expect(parsedOk.accountSeq).toBe("55");
+      expect(parsedOk.ownerSession).toBe(9);
+    }
+
+    const rptRej = decodeFixMessage(
+      encodeFixMessage(
+        {
+          msgType: "r",
+          msgSeqNum: 11,
+          senderCompId: "XYNTHEX",
+          targetCompId: "ACC42",
+        },
+        [
+          { tag: 11, value: "703" },
+          { tag: 37, value: "NONE" },
+          { tag: 530, value: "7" },
+          { tag: 531, value: "0" },
+          { tag: 532, value: "99" },
+          { tag: 58, value: "NotAuthorized" },
+        ],
+      ),
+    );
+    const parsedRej = parseFixMessage(rptRej);
+    expect(parsedRej.kind).toBe("orderMassCancelReport");
+    if (parsedRej.kind === "orderMassCancelReport") {
+      expect(parsedRej.massCancelResponse).toBe("0");
+      expect(parsedRej.massCancelRejectReason).toBe("99");
+      expect(parsedRej.text).toBe("NotAuthorized");
+    }
+
+    const execWithOco = parseFixMessage(
+      decodeFixMessage(
+        encodeFixMessage(
+          {
+            msgType: "8",
+            msgSeqNum: 12,
+            senderCompId: "XYNTHEX",
+            targetCompId: "ACC42",
+          },
+          [
+            { tag: 37, value: "9005" },
+            { tag: 11, value: "701" },
+            { tag: 150, value: "0" },
+            { tag: 39, value: "0" },
+            { tag: 20021, value: "88" },
+          ],
+        ),
+      ),
+    );
+    expect(execWithOco.kind).toBe("executionReport");
+    if (execWithOco.kind === "executionReport") {
+      expect(execWithOco.ocoGroup).toBe("88");
+    }
+
+    client.close();
+  });
 });

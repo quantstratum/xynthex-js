@@ -7,6 +7,8 @@ import { CodecError, ProtocolError, SessionError } from "../errors.js";
 import type {
   Dec128,
   FixpFlowTypeValue,
+  MassCancelScopeValue,
+  MassCancelSideValue,
   SbeCancelByValue,
   SbeCodValue,
   SbeOrdTypeValue,
@@ -15,7 +17,7 @@ import type {
   SbeTriggerOpValue,
   SbeTriggerSourceValue,
 } from "../types.js";
-import { FixpFlowType, SbeCod } from "../types.js";
+import { FixpFlowType, MassCancelSide, SbeCod } from "../types.js";
 import {
   FIXP_SCHEMA_ID,
   SBE_APP_SCHEMA_ID,
@@ -56,6 +58,7 @@ export const SbeOeTemplate = {
   ReportReplayRequest: 104,
   PlaceTrigger: 105,
   CancelTrigger: 106,
+  MassCancel: 107,
   SessionInfo: 110,
   OrderAccepted: 111,
   OrderRejected: 112,
@@ -76,6 +79,7 @@ export const SbeOeTemplate = {
   TriggerFired: 127,
   TriggerCancelled: 128,
   TriggerDeferred: 129,
+  MassCancelReport: 130,
 } as const;
 
 export interface SbeReportHeader {
@@ -114,6 +118,7 @@ export type SbeOeMessage =
       readonly ordType: number;
       readonly price: bigint;
       readonly tif: number;
+      readonly execInst: number;
     }
   | {
       readonly kind: "cancelOrder";
@@ -146,6 +151,13 @@ export type SbeOeMessage =
       readonly oco: bigint;
     }
   | { readonly kind: "cancelTrigger"; readonly clOrdId: bigint }
+  | {
+      readonly kind: "massCancel";
+      readonly scope: number;
+      readonly instrument: number;
+      readonly side: number;
+      readonly triggers: boolean;
+    }
   | {
       readonly kind: "sessionInfo";
       readonly session: number;
@@ -273,6 +285,19 @@ export type SbeOeMessage =
   | (SbeReportHeader & {
       readonly kind: "triggerDeferred";
       readonly triggerId: bigint;
+    })
+  | (SbeReportHeader & {
+      readonly kind: "massCancelReport";
+      readonly reqRef: bigint;
+      readonly reqSession: number;
+      readonly scope: number;
+      readonly instrument: number;
+      readonly side: number;
+      readonly triggers: boolean;
+      readonly outcome: number;
+      readonly orders: number;
+      readonly triggersCancelled: number;
+      readonly reason: number;
     });
 
 export type SbeOeEvent =
@@ -314,10 +339,11 @@ export interface SbeNewOrderParams {
   readonly ordType: SbeOrdTypeValue;
   readonly price: bigint;
   readonly tif: SbeTifValue;
+  readonly execInst?: number;
 }
 
 export function encodeNewOrder(params: SbeNewOrderParams): Uint8Array {
-  const buf = allocOe(39, SbeOeTemplate.NewOrder);
+  const buf = allocOe(40, SbeOeTemplate.NewOrder);
   const view = viewOf(buf);
   const base = SBE_HEADER_LENGTH;
   view.setBigUint64(base, params.clOrdId, true);
@@ -327,6 +353,7 @@ export function encodeNewOrder(params: SbeNewOrderParams): Uint8Array {
   view.setUint8(base + 21, params.ordType);
   writeTicks128(buf, base + 22, params.price, SbeOeTemplate.NewOrder);
   view.setUint8(base + 38, params.tif);
+  view.setUint8(base + 39, params.execInst ?? 0);
   return buf;
 }
 
@@ -412,6 +439,24 @@ export function encodeCancelTrigger(clOrdId: bigint): Uint8Array {
   return buf;
 }
 
+export interface SbeMassCancelParams {
+  readonly scope: MassCancelScopeValue;
+  readonly instrument?: number;
+  readonly side?: MassCancelSideValue;
+  readonly triggers?: boolean;
+}
+
+export function encodeMassCancel(params: SbeMassCancelParams): Uint8Array {
+  const buf = allocOe(7, SbeOeTemplate.MassCancel);
+  const view = viewOf(buf);
+  const base = SBE_HEADER_LENGTH;
+  view.setUint8(base, params.scope);
+  view.setUint32(base + 1, params.instrument ?? 0, true);
+  view.setUint8(base + 5, params.side ?? MassCancelSide.Both);
+  view.setUint8(base + 6, params.triggers === true ? 1 : 0);
+  return buf;
+}
+
 function readRptHdr(buf: Uint8Array, base: number, templateId: number): SbeReportHeader {
   ensureBounds(buf, base, 33, templateId);
   const view = viewOf(buf);
@@ -443,7 +488,7 @@ function readOrdHdr(buf: Uint8Array, base: number, templateId: number): SbeOrder
 }
 
 /**
- * Decode an SBE-OE application message (Schema `22617`, Version `3`, Templates `100`..`129`).
+ * Decode an SBE-OE application message (Schema `22617`, Version `4`, Templates `100`..`130`).
  */
 export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
   const hdr = readSbeHeader(buf, 0);
@@ -472,6 +517,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
     }
     case SbeOeTemplate.NewOrder: {
       ensureBounds(buf, base, 39, hdr.templateId);
+      const execInst = hdr.blockLength >= 40 ? view.getUint8(base + 39) : 0;
       return {
         kind: "newOrder",
         clOrdId: view.getBigUint64(base, true),
@@ -481,6 +527,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         ordType: view.getUint8(base + 21),
         price: readTicks128(buf, base + 22, hdr.templateId),
         tif: view.getUint8(base + 38),
+        execInst,
       };
     }
     case SbeOeTemplate.CancelOrder: {
@@ -528,6 +575,16 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
     case SbeOeTemplate.CancelTrigger: {
       ensureBounds(buf, base, 8, hdr.templateId);
       return { kind: "cancelTrigger", clOrdId: view.getBigUint64(base, true) };
+    }
+    case SbeOeTemplate.MassCancel: {
+      ensureBounds(buf, base, 7, hdr.templateId);
+      return {
+        kind: "massCancel",
+        scope: view.getUint8(base),
+        instrument: view.getUint32(base + 1, true),
+        side: view.getUint8(base + 5),
+        triggers: view.getUint8(base + 6) !== 0,
+      };
     }
     case SbeOeTemplate.SessionInfo: {
       ensureBounds(buf, base, 30, hdr.templateId);
@@ -751,6 +808,24 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         ...rpt,
         kind: "triggerDeferred",
         triggerId: view.getBigUint64(base + 33, true),
+      };
+    }
+    case SbeOeTemplate.MassCancelReport: {
+      ensureBounds(buf, base, 63, hdr.templateId);
+      const rpt = readRptHdr(buf, base, hdr.templateId);
+      return {
+        ...rpt,
+        kind: "massCancelReport",
+        reqRef: view.getBigUint64(base + 33, true),
+        reqSession: view.getUint32(base + 41, true),
+        scope: view.getUint8(base + 45),
+        instrument: view.getUint32(base + 46, true),
+        side: view.getUint8(base + 50),
+        triggers: view.getUint8(base + 51) !== 0,
+        outcome: view.getUint8(base + 52),
+        orders: view.getUint32(base + 53, true),
+        triggersCancelled: view.getUint32(base + 57, true),
+        reason: view.getUint16(base + 61, true),
       };
     }
     default:
@@ -1010,6 +1085,13 @@ export class SbeOeClient {
     const seq = this.nextOutboundSeq;
     this.nextOutboundSeq += 1n;
     this.writePayload(encodeCancelTrigger(clOrdId));
+    return seq;
+  }
+
+  public massCancel(params: SbeMassCancelParams): bigint {
+    const seq = this.nextOutboundSeq;
+    this.nextOutboundSeq += 1n;
+    this.writePayload(encodeMassCancel(params));
     return seq;
   }
 

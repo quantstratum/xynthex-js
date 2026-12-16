@@ -44,6 +44,15 @@ export interface WsNewOrderParams {
   readonly ordType: WsOrdType;
   readonly price: BigIntInput;
   readonly tif: WsTif;
+  readonly postOnly?: boolean;
+  readonly reduceOnly?: boolean;
+}
+
+export interface WsMassCancelParams {
+  readonly reqId: BigIntInput;
+  readonly instrument?: number | null;
+  readonly side?: WsSide | null;
+  readonly triggers?: boolean;
 }
 
 export interface WsCancelOrderParams {
@@ -325,7 +334,7 @@ export class WsClient {
   }
 
   /**
-   * Submit a new order.
+   * Submit a new order. `postOnly` and `reduceOnly` are omitted on the wire when false or undefined.
    */
   public newOrder(params: WsNewOrderParams): void {
     this.send({
@@ -338,6 +347,21 @@ export class WsClient {
       ordType: params.ordType,
       price: toDecimalInt(params.price),
       tif: params.tif,
+      ...(params.postOnly === true ? { postOnly: true } : {}),
+      ...(params.reduceOnly === true ? { reduceOnly: true } : {}),
+    });
+  }
+
+  /**
+   * Mass-cancel open orders and optionally triggers.
+   */
+  public massCancel(params: WsMassCancelParams): void {
+    this.send({
+      type: "massCancel",
+      reqId: toDecimalInt(params.reqId),
+      ...(params.instrument !== undefined ? { instrument: params.instrument } : {}),
+      ...(params.side !== undefined ? { side: params.side } : {}),
+      ...(params.triggers !== undefined ? { triggers: params.triggers } : {}),
     });
   }
 

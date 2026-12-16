@@ -102,7 +102,7 @@ enforces what tooling can check; review enforces the rest.
   SOH after tag `9` and the start of tag `10`, and `CheckSum (10)` as the sum of
   all preceding bytes modulo 256 formatted as 3 zero-padded ASCII digits.
 - SBE: enforce exact little-endian field offsets, block lengths, `schemaId`
-  (`22617` v3 for app, `2748` v0 for FIXP), SOFH big-endian 6-byte header
+  (`22617` v4 for app, `2748` v0 for FIXP), SOFH big-endian 6-byte header
   (`0xEB50`) for SBE-OE, and 4-byte little-endian length prefix for SBE-MD.
 
 ---

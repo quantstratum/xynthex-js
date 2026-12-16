@@ -99,7 +99,26 @@ export type ParsedFixMessage =
       readonly lastPx: string | undefined;
       readonly cumQty: string | undefined;
       readonly leavesQty: string | undefined;
+      readonly ocoGroup: string | undefined;
       readonly text: string | undefined;
+    }
+  | {
+      readonly kind: "orderMassCancelReport";
+      readonly raw: FixMessage;
+      readonly clOrdId: string | undefined;
+      readonly orderId: string | undefined;
+      readonly massCancelRequestType: string | undefined;
+      readonly massCancelResponse: string | undefined;
+      readonly totalAffectedOrders: number | undefined;
+      readonly massCancelRejectReason: string | undefined;
+      readonly symbol: string | undefined;
+      readonly securityId: string | undefined;
+      readonly side: string | undefined;
+      readonly transactTime: string | undefined;
+      readonly text: string | undefined;
+      readonly accountSeq: string | undefined;
+      readonly ownerSession: number | undefined;
+      readonly accountReportReqId: string | undefined;
     }
   | {
       readonly kind: "orderCancelReject";
@@ -402,7 +421,27 @@ export function parseFixMessage(msg: FixMessage): ParsedFixMessage {
         lastPx: msg.get(31),
         cumQty: msg.get(14),
         leavesQty: msg.get(151),
+        ocoGroup: msg.get(20021),
         text: msg.get(58),
+      };
+    case "r":
+      return {
+        kind: "orderMassCancelReport",
+        raw: msg,
+        clOrdId: msg.get(11),
+        orderId: msg.get(37),
+        massCancelRequestType: msg.get(530),
+        massCancelResponse: msg.get(531),
+        totalAffectedOrders: parseOptionalInt(msg.get(533)),
+        massCancelRejectReason: msg.get(532),
+        symbol: msg.get(55),
+        securityId: msg.get(48),
+        side: msg.get(54),
+        transactTime: msg.get(60),
+        text: msg.get(58),
+        accountSeq: msg.get(20002),
+        ownerSession: parseOptionalInt(msg.get(20006)),
+        accountReportReqId: msg.get(20003),
       };
     case "9":
       return {
@@ -549,8 +588,18 @@ export interface FixNewOrderParams {
   readonly stopPx?: string;
   readonly timeInForce?: "1" | "3" | "4";
   readonly account?: number;
-  readonly execInst?: "E";
+  readonly execInst?: "6" | "E" | "6 E";
   readonly triggerSource?: "1" | "2" | "3";
+  readonly ocoGroup?: BigIntInput;
+  readonly transactTime?: string;
+}
+
+export interface FixMassCancelRequestParams {
+  readonly clOrdId: BigIntInput;
+  readonly massCancelRequestType: "1" | "7";
+  readonly symbol?: string;
+  readonly securityId?: number;
+  readonly side?: "1" | "2";
   readonly transactTime?: string;
 }
 
@@ -818,7 +867,32 @@ export class FixClient {
     if (params.triggerSource !== undefined) {
       fields.push({ tag: 20019, value: params.triggerSource });
     }
+    if (params.ocoGroup !== undefined) {
+      fields.push({ tag: 20021, value: toIntStr(params.ocoGroup) });
+    }
     this.sendRaw("D", fields);
+  }
+
+  /**
+   * Send OrderMassCancelRequest (`35=q`).
+   */
+  public massCancelRequest(params: FixMassCancelRequestParams): void {
+    const fields: FixField[] = [
+      { tag: 11, value: toIntStr(params.clOrdId) },
+      { tag: 530, value: params.massCancelRequestType },
+    ];
+    if (params.symbol !== undefined) {
+      fields.push({ tag: 55, value: params.symbol });
+    }
+    if (params.securityId !== undefined) {
+      fields.push({ tag: 48, value: String(params.securityId) });
+      fields.push({ tag: 22, value: "8" });
+    }
+    if (params.side !== undefined) {
+      fields.push({ tag: 54, value: params.side });
+    }
+    fields.push({ tag: 60, value: params.transactTime ?? formatFixTimestamp() });
+    this.sendRaw("q", fields);
   }
 
   /**

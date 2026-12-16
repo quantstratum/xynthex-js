@@ -8,14 +8,25 @@ import type {
   CandlesAnswer,
   CandlesQuery,
   EquityAnswer,
+  FillsAnswer,
+  FillsQuery,
   FundingAnswer,
   IndexAnswer,
   IndexQuery,
   InstrumentAnswer,
   InstrumentsAnswer,
   MarksAnswer,
+  MassCancelAnswer,
+  MassCancelQuery,
+  NewOrderBody,
+  OrderAnswer,
+  OrderView,
+  OrdersAnswer,
+  PlaceTriggerBody,
   ReferenceAnswer,
+  ReplaceBody,
   RunAnswer,
+  SessionAnswer,
   StatusAnswer,
   TradesAnswer,
   TradesQuery,
@@ -59,9 +70,65 @@ function extractReason(body: unknown): string | undefined {
   return undefined;
 }
 
+function serializeNewOrderBody(body: NewOrderBody): Record<string, unknown> {
+  const wire: Record<string, unknown> = {
+    clOrdId: toQueryString(body.clOrdId),
+    instrument: body.instrument,
+    side: body.side,
+    qty: toQueryString(body.qty),
+    ordType: body.ordType,
+  };
+  if (body.price !== undefined) {
+    wire["price"] = body.price === null ? null : toQueryString(body.price);
+  }
+  if (body.tif !== undefined) {
+    wire["tif"] = body.tif;
+  }
+  if (body.postOnly !== undefined) {
+    wire["postOnly"] = body.postOnly;
+  }
+  if (body.reduceOnly !== undefined) {
+    wire["reduceOnly"] = body.reduceOnly;
+  }
+  return wire;
+}
+
+function serializeReplaceBody(body: ReplaceBody): Record<string, unknown> {
+  return {
+    price: toQueryString(body.price),
+    qty: toQueryString(body.qty),
+  };
+}
+
+function serializePlaceTriggerBody(body: PlaceTriggerBody): Record<string, unknown> {
+  const wire: Record<string, unknown> = {
+    clOrdId: toQueryString(body.clOrdId),
+    instrument: body.instrument,
+    side: body.side,
+    qty: toQueryString(body.qty),
+    source: body.source,
+    op: body.op,
+    level: toQueryString(body.level),
+    ordType: body.ordType,
+  };
+  if (body.price !== undefined) {
+    wire["price"] = body.price === null ? null : toQueryString(body.price);
+  }
+  if (body.tif !== undefined) {
+    wire["tif"] = body.tif;
+  }
+  if (body.reduceOnly !== undefined) {
+    wire["reduceOnly"] = body.reduceOnly;
+  }
+  if (body.oco !== undefined) {
+    wire["oco"] = body.oco === null ? null : toQueryString(body.oco);
+  }
+  return wire;
+}
+
 /**
  * Zero-dependency REST client for the Xynthex `/api/v1/*` and `/auth/config` endpoints.
- * Uses Node.js 26 native `fetch`. All REST endpoints are read-only `GET` routes.
+ * Uses Node.js 26 native `fetch`.
  */
 export class RestClient {
   private readonly origin: string;
@@ -223,7 +290,177 @@ export class RestClient {
     return this.getJson<EquityAnswer>("/api/v1/equity", true);
   }
 
+  /**
+   * List open orders for the authenticated account (`GET /api/v1/orders`).
+   */
+  public async orders(): Promise<OrdersAnswer> {
+    return this.getJson<OrdersAnswer>("/api/v1/orders", true);
+  }
+
+  /**
+   * Place a new order (`POST /api/v1/orders`). Accepts HTTP `200` and `202`.
+   */
+  public async placeOrder(body: NewOrderBody): Promise<OrderAnswer> {
+    return this.requestJson<OrderAnswer>(
+      "POST",
+      "/api/v1/orders",
+      true,
+      undefined,
+      serializeNewOrderBody(body),
+    );
+  }
+
+  /**
+   * Mass-cancel open orders and optionally triggers (`DELETE /api/v1/orders`).
+   */
+  public async massCancelOrders(opts?: MassCancelQuery): Promise<MassCancelAnswer> {
+    const params = new URLSearchParams();
+    if (opts?.instrument !== undefined) {
+      params.set("instrument", String(opts.instrument));
+    }
+    if (opts?.side !== undefined) {
+      params.set("side", opts.side);
+    }
+    if (opts?.triggers !== undefined) {
+      params.set("triggers", String(opts.triggers));
+    }
+    return this.requestJson<MassCancelAnswer>("DELETE", "/api/v1/orders", true, params);
+  }
+
+  /**
+   * Fetch a single order and its reports by exchange `orderId` (`GET /api/v1/orders/{orderId}`).
+   */
+  public async orderById(orderId: BigIntInput): Promise<OrderView> {
+    return this.getJson<OrderView>(
+      `/api/v1/orders/${encodeURIComponent(toQueryString(orderId))}`,
+      true,
+    );
+  }
+
+  /**
+   * Replace an order's price and quantity by exchange `orderId` (`PUT /api/v1/orders/{orderId}`).
+   */
+  public async replaceOrderById(orderId: BigIntInput, body: ReplaceBody): Promise<OrderAnswer> {
+    return this.requestJson<OrderAnswer>(
+      "PUT",
+      `/api/v1/orders/${encodeURIComponent(toQueryString(orderId))}`,
+      true,
+      undefined,
+      serializeReplaceBody(body),
+    );
+  }
+
+  /**
+   * Cancel an order by exchange `orderId` (`DELETE /api/v1/orders/{orderId}`).
+   */
+  public async cancelOrderById(orderId: BigIntInput): Promise<OrderAnswer> {
+    return this.requestJson<OrderAnswer>(
+      "DELETE",
+      `/api/v1/orders/${encodeURIComponent(toQueryString(orderId))}`,
+      true,
+    );
+  }
+
+  /**
+   * Fetch a single order and its reports by client `clOrdId` (`GET /api/v1/client-orders/{clOrdId}`).
+   */
+  public async orderByClientId(clOrdId: BigIntInput): Promise<OrderView> {
+    return this.getJson<OrderView>(
+      `/api/v1/client-orders/${encodeURIComponent(toQueryString(clOrdId))}`,
+      true,
+    );
+  }
+
+  /**
+   * Replace an order's price and quantity by client `clOrdId` (`PUT /api/v1/client-orders/{clOrdId}`).
+   */
+  public async replaceOrderByClientId(
+    clOrdId: BigIntInput,
+    body: ReplaceBody,
+  ): Promise<OrderAnswer> {
+    return this.requestJson<OrderAnswer>(
+      "PUT",
+      `/api/v1/client-orders/${encodeURIComponent(toQueryString(clOrdId))}`,
+      true,
+      undefined,
+      serializeReplaceBody(body),
+    );
+  }
+
+  /**
+   * Cancel an order by client `clOrdId` (`DELETE /api/v1/client-orders/{clOrdId}`).
+   */
+  public async cancelOrderByClientId(clOrdId: BigIntInput): Promise<OrderAnswer> {
+    return this.requestJson<OrderAnswer>(
+      "DELETE",
+      `/api/v1/client-orders/${encodeURIComponent(toQueryString(clOrdId))}`,
+      true,
+    );
+  }
+
+  /**
+   * Place a conditional trigger order (`POST /api/v1/triggers`).
+   */
+  public async placeTrigger(body: PlaceTriggerBody): Promise<OrderAnswer> {
+    return this.requestJson<OrderAnswer>(
+      "POST",
+      "/api/v1/triggers",
+      true,
+      undefined,
+      serializePlaceTriggerBody(body),
+    );
+  }
+
+  /**
+   * Cancel a conditional trigger order by `clOrdId` (`DELETE /api/v1/triggers/{clOrdId}`).
+   */
+  public async cancelTrigger(clOrdId: BigIntInput): Promise<OrderAnswer> {
+    return this.requestJson<OrderAnswer>(
+      "DELETE",
+      `/api/v1/triggers/${encodeURIComponent(toQueryString(clOrdId))}`,
+      true,
+    );
+  }
+
+  /**
+   * Fetch account fills (`GET /api/v1/fills`).
+   */
+  public async fills(opts?: FillsQuery): Promise<FillsAnswer> {
+    const params = new URLSearchParams();
+    if (opts?.from !== undefined) {
+      params.set("from", toQueryString(opts.from));
+    }
+    if (opts?.limit !== undefined) {
+      params.set("limit", String(opts.limit));
+    }
+    return this.getJson<FillsAnswer>("/api/v1/fills", true, params);
+  }
+
+  /**
+   * Query the current REST order-entry session (`GET /api/v1/session`).
+   */
+  public async session(): Promise<SessionAnswer> {
+    return this.getJson<SessionAnswer>("/api/v1/session", true);
+  }
+
+  /**
+   * Close the current REST order-entry session (`DELETE /api/v1/session`).
+   */
+  public async closeSession(): Promise<SessionAnswer> {
+    return this.requestJson<SessionAnswer>("DELETE", "/api/v1/session", true);
+  }
+
   private async getJson<T>(path: string, auth: boolean, query?: URLSearchParams): Promise<T> {
+    return this.requestJson<T>("GET", path, auth, query);
+  }
+
+  private async requestJson<T>(
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    path: string,
+    auth: boolean,
+    query?: URLSearchParams,
+    body?: unknown,
+  ): Promise<T> {
     const qs = query !== undefined && query.size > 0 ? `?${query.toString()}` : "";
     const fullPath = `${path}${qs}`;
     const url = `${this.origin}${fullPath}`;
@@ -232,14 +469,20 @@ export class RestClient {
       Accept: "application/json",
       ...this.defaultHeaders,
     };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
     if (auth && this.token !== undefined && this.token.length > 0) {
       headers["Authorization"] = `Bearer ${this.token}`;
     }
 
     const init: RequestInit = {
-      method: "GET",
+      method,
       headers,
     };
+    if (body !== undefined) {
+      init.body = JSON.stringify(body);
+    }
     if (this.timeoutMs !== undefined) {
       init.signal = AbortSignal.timeout(this.timeoutMs);
     }

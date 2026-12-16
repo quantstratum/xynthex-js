@@ -9,7 +9,7 @@ export const LEN_PREFIX_LENGTH = 4;
 export const SBE_HEADER_LENGTH = 8;
 
 export const SBE_APP_SCHEMA_ID = 22617;
-export const SBE_APP_SCHEMA_VERSION = 3;
+export const SBE_APP_SCHEMA_VERSION = 4;
 export const FIXP_SCHEMA_ID = 2748;
 export const FIXP_SCHEMA_VERSION = 0;
 

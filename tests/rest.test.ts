@@ -4,16 +4,25 @@ import { describe, expect, it } from "vitest";
 import { ApiError, ProtocolError, ReasonCode, RestClient, reasonCodeName } from "../src/index.js";
 
 interface CapturedRequest {
+  readonly method: string;
   readonly url: string;
   readonly headers: Record<string, string>;
+  readonly body: string | undefined;
 }
 
 function createMockFetch(
-  responder: (url: string, headers: Record<string, string>) => { status: number; body: string },
+  responder: (
+    url: string,
+    headers: Record<string, string>,
+    method: string,
+    body: string | undefined,
+  ) => { status: number; body: string },
 ): { fetch: typeof globalThis.fetch; requests: CapturedRequest[] } {
   const requests: CapturedRequest[] = [];
   const fetchFn: typeof globalThis.fetch = (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? init.body : undefined;
     const rawHeaders = init?.headers;
     const headers: Record<string, string> = {};
     if (rawHeaders !== undefined && !(rawHeaders instanceof Headers) && !Array.isArray(rawHeaders)) {
@@ -23,8 +32,8 @@ function createMockFetch(
         }
       }
     }
-    requests.push({ url, headers });
-    const res = responder(url, headers);
+    requests.push({ method, url, headers, body });
+    const res = responder(url, headers, method, body);
     return Promise.resolve(
       new Response(res.body, {
         status: res.status,
@@ -146,11 +155,207 @@ describe("RestClient", () => {
     await expect(client.status()).rejects.toBeInstanceOf(ProtocolError);
   });
 
-  it("maps all 32 unified S1 reason codes", () => {
+  it("maps all 34 unified S1 reason codes", () => {
     expect(reasonCodeName(ReasonCode.UnknownInstrument)).toBe("UnknownInstrument");
     expect(reasonCodeName(ReasonCode.InsufficientCollateral)).toBe("InsufficientCollateral");
     expect(reasonCodeName(ReasonCode.ReduceOnly)).toBe("ReduceOnly");
-    expect(reasonCodeName(32)).toBeUndefined();
+    expect(reasonCodeName(ReasonCode.PostOnlyWouldCross)).toBe("PostOnlyWouldCross");
+    expect(reasonCodeName(ReasonCode.ReduceOnlyWouldIncrease)).toBe("ReduceOnlyWouldIncrease");
+    expect(reasonCodeName(34)).toBeUndefined();
+  });
+
+  it("supports v1.1.4 REST order entry, trigger, fill, and session endpoints", async () => {
+    const mock = createMockFetch((url, _headers, method) => {
+      if (method === "POST" && url.endsWith("/api/v1/orders")) {
+        return {
+          status: 202,
+          body: JSON.stringify({
+            outcome: "pending",
+            clOrdId: "1001",
+            reports: [],
+          }),
+        };
+      }
+      if (method === "DELETE" && url.includes("/api/v1/orders?")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            outcome: "accepted",
+            orders: 3,
+            triggersCancelled: 1,
+            reports: [],
+          }),
+        };
+      }
+      if (method === "GET" && url.endsWith("/api/v1/orders")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            orders: [
+              {
+                orderId: "9001",
+                clOrdId: "1001",
+                session: 4,
+                instrument: 1,
+                side: "buy",
+                price: "10000",
+                leaves: "10",
+                cumQty: "0",
+                status: "new",
+              },
+            ],
+          }),
+        };
+      }
+      if (method === "GET" && url.includes("/api/v1/fills")) {
+        return {
+          status: 200,
+          body: JSON.stringify({ fills: [], through: "10", latest: "10", oldest: "1" }),
+        };
+      }
+      if (url.endsWith("/api/v1/session")) {
+        return {
+          status: 200,
+          body: JSON.stringify({ session: 4, cod: "on", closed: method === "DELETE" }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({ outcome: "accepted", reports: [] }),
+      };
+    });
+
+    const client = new RestClient({
+      baseUrl: "https://example.test",
+      token: "tok.v114",
+      fetch: mock.fetch,
+    });
+
+    const open = await client.orders();
+    expect(open.orders).toHaveLength(1);
+    expect(open.orders[0]?.orderId).toBe("9001");
+
+    const placed = await client.placeOrder({
+      clOrdId: 1001n,
+      instrument: 1,
+      side: "buy",
+      qty: 10n,
+      ordType: "limit",
+      price: 10000n,
+      tif: "gtc",
+      postOnly: true,
+    });
+    expect(placed.outcome).toBe("pending");
+
+    const mass = await client.massCancelOrders({ instrument: 1, side: "buy", triggers: true });
+    expect(mass.orders).toBe(3);
+    expect(mass.triggersCancelled).toBe(1);
+
+    await client.orderById(9001n);
+    await client.replaceOrderById(9001n, { price: 10100n, qty: 12n });
+    await client.cancelOrderById(9001n);
+    await client.orderByClientId(1001n);
+    await client.replaceOrderByClientId(1001n, { price: 10200n, qty: 15n });
+    await client.cancelOrderByClientId(1001n);
+    await client.placeTrigger({
+      clOrdId: 2001n,
+      instrument: 1,
+      side: "sell",
+      qty: 5n,
+      source: "mark",
+      op: "atOrBelow",
+      level: 9500n,
+      ordType: "market",
+      reduceOnly: true,
+      oco: 77n,
+    });
+    await client.cancelTrigger(2001n);
+    const fills = await client.fills({ from: 1n, limit: 50 });
+    expect(fills.through).toBe("10");
+    const sess = await client.session();
+    expect(sess.session).toBe(4);
+    const closed = await client.closeSession();
+    expect(closed.closed).toBe(true);
+
+    expect(mock.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      "GET https://example.test/api/v1/orders",
+      "POST https://example.test/api/v1/orders",
+      "DELETE https://example.test/api/v1/orders?instrument=1&side=buy&triggers=true",
+      "GET https://example.test/api/v1/orders/9001",
+      "PUT https://example.test/api/v1/orders/9001",
+      "DELETE https://example.test/api/v1/orders/9001",
+      "GET https://example.test/api/v1/client-orders/1001",
+      "PUT https://example.test/api/v1/client-orders/1001",
+      "DELETE https://example.test/api/v1/client-orders/1001",
+      "POST https://example.test/api/v1/triggers",
+      "DELETE https://example.test/api/v1/triggers/2001",
+      "GET https://example.test/api/v1/fills?from=1&limit=50",
+      "GET https://example.test/api/v1/session",
+      "DELETE https://example.test/api/v1/session",
+    ]);
+
+    const placeBody = JSON.parse(mock.requests[1]?.body ?? "{}") as Record<string, unknown>;
+    expect(placeBody).toEqual({
+      clOrdId: "1001",
+      instrument: 1,
+      side: "buy",
+      qty: "10",
+      ordType: "limit",
+      price: "10000",
+      tif: "gtc",
+      postOnly: true,
+    });
+    expect("reduceOnly" in placeBody).toBe(false);
+    expect(mock.requests[1]?.headers["Content-Type"]).toBe("application/json");
+
+    const trigBody = JSON.parse(mock.requests[9]?.body ?? "{}") as Record<string, unknown>;
+    expect(trigBody).toEqual({
+      clOrdId: "2001",
+      instrument: 1,
+      side: "sell",
+      qty: "5",
+      source: "mark",
+      op: "atOrBelow",
+      level: "9500",
+      ordType: "market",
+      reduceOnly: true,
+      oco: "77",
+    });
+  });
+
+  it("surfaces 403 MissingScope, 422 PostOnlyWouldCross, and 429 RateLimited in ApiError", async () => {
+    const responses = [
+      { status: 403, body: JSON.stringify({ reason: "MissingScope" }) },
+      { status: 422, body: JSON.stringify({ outcome: "rejected", reason: "PostOnlyWouldCross", reports: [] }) },
+      { status: 429, body: JSON.stringify({ reason: "RateLimited" }) },
+    ];
+    let idx = 0;
+    const mock = createMockFetch(() => {
+      const next = responses[idx] ?? { status: 500, body: "{}" };
+      idx += 1;
+      return next;
+    });
+    const client = new RestClient({ baseUrl: "https://example.test", token: "t", fetch: mock.fetch });
+
+    await expect(client.orders()).rejects.toSatisfy(
+      (e: unknown) => e instanceof ApiError && e.status === 403 && e.reason === "MissingScope",
+    );
+    await expect(
+      client.placeOrder({
+        clOrdId: 1n,
+        instrument: 1,
+        side: "buy",
+        qty: 1n,
+        ordType: "limit",
+        price: 100n,
+        postOnly: true,
+      }),
+    ).rejects.toSatisfy(
+      (e: unknown) => e instanceof ApiError && e.status === 422 && e.reason === "PostOnlyWouldCross",
+    );
+    await expect(client.session()).rejects.toSatisfy(
+      (e: unknown) => e instanceof ApiError && e.status === 429 && e.reason === "RateLimited",
+    );
   });
 
   it("types live reference.index and book.levels bid/ask wire shapes", async () => {
