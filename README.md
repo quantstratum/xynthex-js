@@ -3,6 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/%40quantstratum%2Fxynthex)](https://www.npmjs.com/package/@quantstratum/xynthex)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-js)](https://github.com/quantstratum/xynthex-js/releases)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.1.4-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.1.4)
 [![Node.js](https://img.shields.io/badge/node-26%2B-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/stargazers)
@@ -15,6 +16,15 @@
 Official zero-dependency TypeScript and JavaScript client library (`@quantstratum/xynthex`) for the [Xynthex](https://github.com/quantstratum/xynthex) multi-instrument exchange simulator and live trading laboratory.
 
 Built for Node.js 26+ using only platform-native primitives (`fetch`, `WebSocket`, `node:tls`, `node:crypto`, `DataView`, and `BigInt`), `@quantstratum/xynthex` provides wire-accurate, strictly typed clients for all five TLS gateways exposed by Xynthex without floating-point precision loss or third-party runtime dependencies.
+
+## Server Compatibility
+
+The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VERSION) and exported as `XYNTHEX_SERVER_VERSION`.
+
+| `@quantstratum/xynthex` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
+|---|---|---|---|---|
+| `0.2.x` | `1.1.4` | `1.1.4` (20 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
+| `0.1.x` | `1.0.12` to `1.0.13` | `1.0.12` (14 paths) | `22617` v3 / FIXP `2748` v0 | `FIX.4.4` |
 
 ## Key Features
 
