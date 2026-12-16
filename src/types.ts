@@ -3,7 +3,7 @@
 /**
  * Target Xynthex server release that this client version is built and verified against.
  */
-export const XYNTHEX_SERVER_VERSION = "1.1.4" as const;
+export const XYNTHEX_SERVER_VERSION = "1.2.1" as const;
 
 /**
  * Unsigned 64-bit integer encoded as a decimal digit string (`^[0-9]+$`).
@@ -46,7 +46,7 @@ export interface Dec128 {
 }
 
 /**
- * Unified Xynthex S1 reason codes (`0..33`) shared across REST, WebSocket, FIX 4.4, and SBE.
+ * Unified Xynthex S1 reason codes (`0..34`) shared across REST, WebSocket, FIX 4.4, and SBE.
  */
 export const ReasonCode = {
   UnknownInstrument: 0,
@@ -83,6 +83,7 @@ export const ReasonCode = {
   ReduceOnly: 31,
   PostOnlyWouldCross: 32,
   ReduceOnlyWouldIncrease: 33,
+  UnknownPosition: 34,
 } as const;
 
 export type ReasonCodeValue = (typeof ReasonCode)[keyof typeof ReasonCode];
@@ -122,10 +123,11 @@ export const REASON_CODE_NAMES: Readonly<Record<number, string>> = {
   [ReasonCode.ReduceOnly]: "ReduceOnly",
   [ReasonCode.PostOnlyWouldCross]: "PostOnlyWouldCross",
   [ReasonCode.ReduceOnlyWouldIncrease]: "ReduceOnlyWouldIncrease",
+  [ReasonCode.UnknownPosition]: "UnknownPosition",
 };
 
 /**
- * Look up the canonical S1 reason name for a numeric code (`0..33`).
+ * Look up the canonical S1 reason name for a numeric code (`0..34`).
  */
 export function reasonCodeName(code: number): string | undefined {
   return REASON_CODE_NAMES[code];
@@ -692,6 +694,7 @@ export interface MassCancelQuery {
 export interface FillsQuery {
   readonly from?: BigIntInput;
   readonly limit?: number;
+  readonly adl?: boolean;
 }
 
 export interface OpenOrder {
@@ -746,6 +749,117 @@ export interface SessionAnswer {
   readonly session: number | null;
   readonly cod: string | null;
   readonly closed?: boolean;
+}
+
+export interface CollateralTotals {
+  readonly seq: U64String;
+  readonly t: U64String;
+  readonly cash: I128String;
+  readonly xyz: I128String;
+  readonly equity: I128String;
+  readonly collateral: I128String;
+  readonly im: I128String;
+  readonly mm: I128String;
+}
+
+export type LiquidationState = "started" | "ended";
+
+export type LiquidationOutcome =
+  | "none"
+  | "recovered"
+  | "open"
+  | "uncovered"
+  | "planUnavailable"
+  | "closedCovered"
+  | "closedByAdl";
+
+export interface Liquidation {
+  readonly state: LiquidationState;
+  readonly outcome: LiquidationOutcome;
+  readonly seq: U64String;
+  readonly t: U64String;
+}
+
+export interface SettledRow {
+  readonly seq: U64String;
+  readonly t: U64String;
+  readonly instrument: number;
+  readonly lots: SignedLotsString;
+  readonly price: DecimalString;
+  readonly cash: I128String;
+}
+
+export interface Greeks {
+  readonly delta: DecimalString;
+  readonly gamma: DecimalString;
+  readonly vega: DecimalString;
+  readonly theta: DecimalString;
+}
+
+export interface PositionGreeks {
+  readonly forward: DecimalString;
+  readonly iv?: DecimalString;
+  readonly unit: Greeks;
+  readonly position: Greeks;
+}
+
+export interface UnderlyingGreeks {
+  readonly underlying: string;
+  readonly delta: DecimalString;
+  readonly gamma: DecimalString;
+  readonly vega: DecimalString;
+  readonly theta: DecimalString;
+}
+
+export interface PositionView {
+  readonly positionId: string;
+  readonly instrument: number;
+  readonly lots: SignedLotsString;
+  readonly basis: I128String;
+  readonly realised: I128String;
+  readonly fees: I128String;
+  readonly funding: I128String;
+  readonly entryPrice?: DecimalString;
+  readonly mark?: DecimalString;
+  readonly upnl?: I128String;
+  readonly im?: I128String;
+  readonly mm?: I128String;
+  readonly greeks?: PositionGreeks;
+}
+
+export interface AccountAnswer {
+  readonly seq: U64String;
+  readonly t: U64String;
+  readonly positionCount: number;
+  readonly collateral: CollateralTotals | null;
+  readonly liquidation: Liquidation | null;
+  readonly settled: readonly SettledRow[];
+}
+
+export interface PositionsQuery {
+  readonly instrument?: number;
+  readonly underlying?: string;
+  readonly kind?: string;
+  readonly positionId?: readonly string[];
+  readonly ids?: string;
+  readonly limit?: number;
+  readonly cursor?: string;
+  readonly includeGreeks?: boolean;
+}
+
+export interface PositionsAnswer {
+  readonly seq: U64String;
+  readonly t: U64String;
+  readonly positions: readonly PositionView[];
+  readonly next: string | null;
+  readonly missing?: readonly string[];
+  readonly greeks?: readonly UnderlyingGreeks[];
+}
+
+export interface PositionAnswer {
+  readonly seq: U64String;
+  readonly t: U64String;
+  readonly position: PositionView;
 }
 
 // ---------------------------------------------------------------------------
@@ -1235,6 +1349,7 @@ export interface WsAccountCollateralSnapshot {
   readonly collateral?: I128String;
   readonly im?: I128String;
   readonly mm?: I128String;
+  readonly positions?: readonly PositionView[];
   readonly [key: string]: unknown;
 }
 
@@ -1288,6 +1403,7 @@ export interface WsCollateralFrame {
   readonly type: "collateral";
   readonly cash: I128String;
   readonly xyz?: I128String;
+  readonly positions?: readonly PositionView[];
   readonly [key: string]: unknown;
 }
 

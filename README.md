@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/%40quantstratum%2Fxynthex)](https://www.npmjs.com/package/@quantstratum/xynthex)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-js)](https://github.com/quantstratum/xynthex-js/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.1.4-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.1.4)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.1-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.1)
 [![Node.js](https://img.shields.io/badge/node-26%2B-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/stargazers)
@@ -23,13 +23,14 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `@quantstratum/xynthex` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.3.x` | `1.2.1` | `1.2.1` (23 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.2.x` | `1.1.4` | `1.1.4` (20 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.1.x` | `1.0.12` to `1.0.13` | `1.0.12` (14 paths) | `22617` v3 / FIXP `2748` v0 | `FIX.4.4` |
 
 ## Key Features
 
 - **All Five Xynthex TLS Gateways in One Package**:
-  - **REST API (`RestClient`)**: Full access to `/auth/config` and every `/api/v1/*` route (exchange status, OpenAPI 3.1.0 spec, run metadata, instruments, reference snapshot, marks, funding, L2 books, trades, OHLCV candles, index bars, open orders, order placement/replace/cancel/mass-cancel, triggers, fills, session lifecycle, and account equity).
+  - **REST API (`RestClient`)**: Full access to `/auth/config` and every `/api/v1/*` route (exchange status, OpenAPI 3.1.0 spec, run metadata, instruments, reference snapshot, marks, funding, L2 books, trades, OHLCV candles, index bars, open orders, order placement/replace/cancel/mass-cancel, triggers, fills with optional `adl` filtering, session lifecycle, account snapshot (`account()`), paginated/filtered positions with optional Greeks (`positions()`, `position()`), and account equity).
   - **WebSocket (`WsClient`)**: Real-time market data subscriptions (`instruments`, `all`, `reference`, `definitions`) and full order-entry session lifecycle (`openSession`, `closeSession`, `newOrder` with optional `postOnly`/`reduceOnly`, `cancelOrder`, `replaceOrder`, `massCancel`, `reportReplayRequest`, `placeTrigger`, `cancelTrigger`) with async iteration and listener hooks.
   - **FIX 4.4 (`FixClient`)**: Complete tag-value encoder, streaming checksum-verified decoder, and TLS session client supporting `Logon (35=A)`, `Logout (35=5)`, `Heartbeat (35=0)`, `TestRequest (35=1)`, `NewOrderSingle (35=D)` (with `ExecInst (18)` for post-only/reduce-only and `OcoGroup (20021)`), `OrderCancelRequest (35=F)`, `OrderCancelReplaceRequest (35=G)`, `OrderMassCancelRequest (35=q)` / `OrderMassCancelReport (35=r)`, `SecurityListRequest (35=x)`, and `AccountReportRequest (35=U1)`.
   - **SBE Market Data (`SbeMdClient`)**: Binary SBE 1.0 (schema `22617` v4) feed client with 4-byte little-endian framing covering all 24 market-data templates (`MdLogon`, `MdSubscribe`, book snapshots/deltas, trades, marks, funding, index, option forwards, fixings, settlements, and definitions).
@@ -40,8 +41,8 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - Preserves exact 64-bit and 128-bit integer units (`Ticks`, `Lots`, `CashQ`, `BaseQ`) and fixed-point decimals (`Dec128`, `DecimalString`) using `bigint` and decimal digit strings, avoiding IEEE-754 `number` rounding on prices, quantities, and ledger balances.
 - **Strict TypeScript ESM + Declarations**:
   - Compiled with `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, and strict type-checked ESLint rules, shipping clean ESM modules and `.d.ts` declarations (`@quantstratum/xynthex` and `@quantstratum/xynthex/sbe`).
-- **Unified S1 Reason Codes (`0..33`) & Typed Error Hierarchy**:
-  - Exports the canonical `ReasonCode` map (`0..33`, including `PostOnlyWouldCross` and `ReduceOnlyWouldIncrease`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError`, `ProtocolError`, `SessionError`, `CodecError`).
+- **Unified S1 Reason Codes (`0..34`) & Typed Error Hierarchy**:
+  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`, `ProtocolError`, `SessionError`, `CodecError`).
 
 ## Architecture
 
@@ -64,7 +65,7 @@ flowchart LR
 
 | Module | Role | Key Exports |
 |---|---|---|
-| `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..33`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `EXEC_INST_POST_ONLY`, `EXEC_INST_REDUCE_ONLY`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `SbeSide`, `SbeOrdType`, `SbeTif`, `SbeCod`, `SbeScope`, `WsServerFrame` |
+| `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..34`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `AccountAnswer`, `PositionView`, `PositionsAnswer`, `PositionAnswer`, `EXEC_INST_POST_ONLY`, `EXEC_INST_REDUCE_ONLY`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `SbeSide`, `SbeOrdType`, `SbeTif`, `SbeCod`, `SbeScope`, `WsServerFrame` |
 | `src/errors.ts` | Structured error hierarchy for HTTP, framing, session, and binary codec failures | `XynthexError`, `ApiError`, `ProtocolError`, `SessionError`, `CodecError` |
 | `src/rest.ts` | Native `fetch` REST client for `/auth/config` and all `/api/v1/*` endpoints | `RestClient`, `RestClientOptions`, `DEFAULT_REST_BASE_URL` |
 | `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, handshake, and async iterator | `WsClient`, `WsClientOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES` |
@@ -141,6 +142,13 @@ const status = await rest.status();
 const { instruments } = await rest.instruments("active");
 const { book } = await rest.book(1);
 const { trades } = await rest.trades(1, { limit: 20 });
+const account = await rest.account();
+const { positions } = await rest.positions({ includeGreeks: true, limit: 50 });
+const { fills } = await rest.fills({ adl: false, limit: 20 });
+if (positions[0] !== undefined) {
+  const { position } = await rest.position(positions[0].positionId, true);
+  console.log("position mark", position.mark);
+}
 
 console.log({
   guestEnabled: auth.guestEnabled,
@@ -148,6 +156,8 @@ console.log({
   activeInstruments: instruments.length,
   bestBid: book.bids?.[0],
   recentTrades: trades.length,
+  positionCount: account.positionCount,
+  fills: fills.length,
 });
 ```
 
@@ -298,7 +308,7 @@ oe.terminate();
 xynthex-js/
 ├── src/
 │   ├── index.ts          # Public barrel exports (@quantstratum/xynthex)
-│   ├── types.ts          # Exact wire types, enums, and ReasonCode (0..33)
+│   ├── types.ts          # Exact wire types, enums, and ReasonCode (0..34)
 │   ├── errors.ts         # Typed XynthexError hierarchy
 │   ├── rest.ts           # Native fetch REST client (/api/v1/* + /auth/config)
 │   ├── ws.ts             # Native WebSocket client (/ws)

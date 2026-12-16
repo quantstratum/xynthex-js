@@ -2,6 +2,7 @@
 
 import { ApiError, ProtocolError } from "./errors.js";
 import type {
+  AccountAnswer,
   AuthConfig,
   BigIntInput,
   BookAnswer,
@@ -23,6 +24,9 @@ import type {
   OrderView,
   OrdersAnswer,
   PlaceTriggerBody,
+  PositionAnswer,
+  PositionsAnswer,
+  PositionsQuery,
   ReferenceAnswer,
   ReplaceBody,
   RunAnswer,
@@ -60,9 +64,9 @@ function normalizeBaseUrl(baseUrl: string): string {
   return trimmed;
 }
 
-function extractReason(body: unknown): string | undefined {
-  if (typeof body === "object" && body !== null && "reason" in body) {
-    const val = (body as { readonly reason: unknown }).reason;
+function extractStringField(body: unknown, field: string): string | undefined {
+  if (typeof body === "object" && body !== null && field in body) {
+    const val = (body as Record<string, unknown>)[field];
     if (typeof val === "string") {
       return val;
     }
@@ -433,7 +437,66 @@ export class RestClient {
     if (opts?.limit !== undefined) {
       params.set("limit", String(opts.limit));
     }
+    if (opts?.adl !== undefined) {
+      params.set("adl", String(opts.adl));
+    }
     return this.getJson<FillsAnswer>("/api/v1/fills", true, params);
+  }
+
+  /**
+   * Account snapshot: collateral totals, liquidation status, position count, and settled rows (`GET /api/v1/account`).
+   */
+  public async account(): Promise<AccountAnswer> {
+    return this.getJson<AccountAnswer>("/api/v1/account", true);
+  }
+
+  /**
+   * List open positions for the authenticated account (`GET /api/v1/positions`).
+   */
+  public async positions(query?: PositionsQuery): Promise<PositionsAnswer> {
+    const params = new URLSearchParams();
+    if (query?.instrument !== undefined) {
+      params.set("instrument", String(query.instrument));
+    }
+    if (query?.underlying !== undefined) {
+      params.set("underlying", query.underlying);
+    }
+    if (query?.kind !== undefined) {
+      params.set("kind", query.kind);
+    }
+    if (query?.positionId !== undefined) {
+      for (const id of query.positionId) {
+        params.append("positionId", id);
+      }
+    }
+    if (query?.ids !== undefined) {
+      params.set("ids", query.ids);
+    }
+    if (query?.limit !== undefined) {
+      params.set("limit", String(query.limit));
+    }
+    if (query?.cursor !== undefined) {
+      params.set("cursor", query.cursor);
+    }
+    if (query?.includeGreeks !== undefined) {
+      params.set("includeGreeks", String(query.includeGreeks));
+    }
+    return this.getJson<PositionsAnswer>("/api/v1/positions", true, params);
+  }
+
+  /**
+   * Fetch a single open position by `positionId` (`GET /api/v1/positions/{positionId}`).
+   */
+  public async position(positionId: string, includeGreeks?: boolean): Promise<PositionAnswer> {
+    const params = new URLSearchParams();
+    if (includeGreeks !== undefined) {
+      params.set("includeGreeks", String(includeGreeks));
+    }
+    return this.getJson<PositionAnswer>(
+      `/api/v1/positions/${encodeURIComponent(positionId)}`,
+      true,
+      params,
+    );
   }
 
   /**
@@ -516,13 +579,26 @@ export class RestClient {
     }
 
     if (!response.ok) {
-      const reason = extractReason(parsed);
-      const detail = reason !== undefined ? `: ${reason}` : "";
+      const reason = extractStringField(parsed, "reason");
+      const param = extractStringField(parsed, "param");
+      const detail = extractStringField(parsed, "detail");
+      const suffixParts: string[] = [];
+      if (reason !== undefined) {
+        suffixParts.push(reason);
+      }
+      if (param !== undefined) {
+        suffixParts.push(`param=${param}`);
+      }
+      if (detail !== undefined) {
+        suffixParts.push(detail);
+      }
+      const suffix = suffixParts.length > 0 ? `: ${suffixParts.join(" ")}` : "";
       throw new ApiError(
-        `rest status ${response.status} for ${fullPath}${detail}`,
+        `rest status ${response.status} for ${fullPath}${suffix}`,
         response.status,
         fullPath,
         reason,
+        { param, detail },
       );
     }
 

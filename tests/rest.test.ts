@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "vitest";
-import { ApiError, ProtocolError, ReasonCode, RestClient, reasonCodeName } from "../src/index.js";
+import {
+  ApiError,
+  ProtocolError,
+  ReasonCode,
+  RestClient,
+  XYNTHEX_SERVER_VERSION,
+  reasonCodeName,
+} from "../src/index.js";
 
 interface CapturedRequest {
   readonly method: string;
@@ -155,13 +162,16 @@ describe("RestClient", () => {
     await expect(client.status()).rejects.toBeInstanceOf(ProtocolError);
   });
 
-  it("maps all 34 unified S1 reason codes", () => {
+  it("maps all 35 unified S1 reason codes", () => {
+    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.1");
     expect(reasonCodeName(ReasonCode.UnknownInstrument)).toBe("UnknownInstrument");
     expect(reasonCodeName(ReasonCode.InsufficientCollateral)).toBe("InsufficientCollateral");
     expect(reasonCodeName(ReasonCode.ReduceOnly)).toBe("ReduceOnly");
     expect(reasonCodeName(ReasonCode.PostOnlyWouldCross)).toBe("PostOnlyWouldCross");
     expect(reasonCodeName(ReasonCode.ReduceOnlyWouldIncrease)).toBe("ReduceOnlyWouldIncrease");
-    expect(reasonCodeName(34)).toBeUndefined();
+    expect(ReasonCode.UnknownPosition).toBe(34);
+    expect(reasonCodeName(ReasonCode.UnknownPosition)).toBe("UnknownPosition");
+    expect(reasonCodeName(35)).toBeUndefined();
   });
 
   it("supports v1.1.4 REST order entry, trigger, fill, and session endpoints", async () => {
@@ -408,5 +418,197 @@ describe("RestClient", () => {
     const book = await client.book(0);
     expect(book.book.levels?.[0]?.side).toBe("bid");
     expect(book.book.levels?.[1]?.side).toBe("ask");
+  });
+
+  it("supports v1.2.1 account, positions, position, and fills adl endpoints", async () => {
+    const positionFixture = {
+      positionId: "acc42:inst7",
+      instrument: 7,
+      lots: "-15",
+      basis: "-1500000",
+      realised: "25000",
+      fees: "-1200",
+      funding: "300",
+      entryPrice: "100.00",
+      mark: "99.50",
+      upnl: "7500",
+      im: "50000",
+      mm: "25000",
+      greeks: {
+        forward: "100.25",
+        iv: "0.42",
+        unit: { delta: "0.5", gamma: "0.02", vega: "12.5", theta: "-3.1" },
+        position: { delta: "-7.5", gamma: "-0.30", vega: "-187.5", theta: "46.5" },
+      },
+    };
+
+    const mock = createMockFetch((url) => {
+      if (url.endsWith("/api/v1/account")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            seq: "900",
+            t: "1800000000000000000",
+            positionCount: 2,
+            collateral: {
+              seq: "899",
+              t: "1799999999000000000",
+              cash: "10000000",
+              xyz: "500",
+              equity: "10007500",
+              collateral: "10000000",
+              im: "50000",
+              mm: "25000",
+            },
+            liquidation: {
+              state: "ended",
+              outcome: "recovered",
+              seq: "850",
+              t: "1799999900000000000",
+            },
+            settled: [
+              {
+                seq: "800",
+                t: "1799999000000000000",
+                instrument: 3,
+                lots: "10",
+                price: "101.25",
+                cash: "12500",
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes("/api/v1/positions/")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            seq: "902",
+            t: "1800000002000000000",
+            position: positionFixture,
+          }),
+        };
+      }
+      if (url.includes("/api/v1/positions")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            seq: "901",
+            t: "1800000001000000000",
+            positions: [positionFixture],
+            next: "cursor-2",
+            missing: ["acc42:inst99"],
+            greeks: [
+              {
+                underlying: "XYZ",
+                delta: "-7.5",
+                gamma: "-0.30",
+                vega: "-187.5",
+                theta: "46.5",
+              },
+            ],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({ fills: [], through: "20", latest: "20" }),
+      };
+    });
+
+    const client = new RestClient({
+      baseUrl: "https://example.test",
+      token: "tok.v121",
+      fetch: mock.fetch,
+    });
+
+    const acct = await client.account();
+    expect(acct.positionCount).toBe(2);
+    expect(acct.collateral?.equity).toBe("10007500");
+    expect(acct.liquidation?.state).toBe("ended");
+    expect(acct.liquidation?.outcome).toBe("recovered");
+    expect(acct.settled).toHaveLength(1);
+    expect(acct.settled[0]?.price).toBe("101.25");
+
+    await client.positions();
+    const posList = await client.positions({
+      instrument: 7,
+      underlying: "XYZ",
+      kind: "option",
+      positionId: ["acc42:inst7", "acc42:inst99"],
+      ids: "acc42:inst7,acc42:inst99",
+      limit: 50,
+      cursor: "cursor-1",
+      includeGreeks: true,
+    });
+    expect(posList.positions[0]?.greeks?.iv).toBe("0.42");
+    expect(posList.next).toBe("cursor-2");
+    expect(posList.missing).toEqual(["acc42:inst99"]);
+    expect(posList.greeks?.[0]?.underlying).toBe("XYZ");
+
+    const single = await client.position("acc42:inst7");
+    expect(single.position.positionId).toBe("acc42:inst7");
+    await client.position("acc42/inst7", true);
+    await client.position("acc42:inst7", false);
+
+    await client.fills({ from: 5n, limit: 25, adl: true });
+    await client.fills({ adl: false });
+
+    expect(mock.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      "GET https://example.test/api/v1/account",
+      "GET https://example.test/api/v1/positions",
+      "GET https://example.test/api/v1/positions?instrument=7&underlying=XYZ&kind=option&positionId=acc42%3Ainst7&positionId=acc42%3Ainst99&ids=acc42%3Ainst7%2Cacc42%3Ainst99&limit=50&cursor=cursor-1&includeGreeks=true",
+      "GET https://example.test/api/v1/positions/acc42%3Ainst7",
+      "GET https://example.test/api/v1/positions/acc42%2Finst7?includeGreeks=true",
+      "GET https://example.test/api/v1/positions/acc42%3Ainst7?includeGreeks=false",
+      "GET https://example.test/api/v1/fills?from=5&limit=25&adl=true",
+      "GET https://example.test/api/v1/fills?adl=false",
+    ]);
+  });
+
+  it("parses ApiError param and detail fields from v1.2.1 JSON error bodies", async () => {
+    const responses = [
+      {
+        status: 400,
+        body: JSON.stringify({
+          reason: "InvalidParameter",
+          param: "limit",
+          detail: "limit must be between 1 and 1000",
+        }),
+      },
+      {
+        status: 404,
+        body: JSON.stringify({
+          reason: "UnknownPosition",
+          param: "positionId",
+          detail: "position does not exist",
+        }),
+      },
+    ];
+    let idx = 0;
+    const mock = createMockFetch(() => {
+      const next = responses[idx] ?? { status: 500, body: "{}" };
+      idx += 1;
+      return next;
+    });
+    const client = new RestClient({ baseUrl: "https://example.test", token: "t", fetch: mock.fetch });
+
+    await expect(client.positions({ limit: 5000 })).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof ApiError &&
+        e.status === 400 &&
+        e.reason === "InvalidParameter" &&
+        e.param === "limit" &&
+        e.detail === "limit must be between 1 and 1000",
+    );
+
+    await expect(client.position("missing-pos")).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof ApiError &&
+        e.status === 404 &&
+        e.reason === "UnknownPosition" &&
+        e.param === "positionId" &&
+        e.detail === "position does not exist",
+    );
   });
 });

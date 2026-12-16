@@ -14,6 +14,14 @@ export class XynthexError extends Error {
 }
 
 /**
+ * Options for constructing an {@link ApiError}.
+ */
+export interface ApiErrorOptions extends ErrorOptions {
+  readonly param?: string | undefined;
+  readonly detail?: string | undefined;
+}
+
+/**
  * Error returned by the Xynthex REST API when an HTTP request fails or
  * returns a non-2xx status code.
  */
@@ -21,19 +29,23 @@ export class ApiError extends XynthexError {
   public readonly status: number;
   public readonly path: string;
   public readonly reason: string | undefined;
+  public readonly param: string | undefined;
+  public readonly detail: string | undefined;
 
   public constructor(
     message: string,
     status: number,
     path: string,
     reason?: string,
-    options?: ErrorOptions,
+    options?: ApiErrorOptions,
   ) {
     super(message, "API_ERROR", options);
     this.name = "ApiError";
     this.status = status;
     this.path = path;
     this.reason = reason;
+    this.param = options?.param;
+    this.detail = options?.detail;
   }
 }
 

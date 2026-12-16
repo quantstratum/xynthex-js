@@ -378,6 +378,59 @@ describe("WsClient & WebSocket frames", () => {
     await client.close();
   });
 
+  it("decodes v1.2.1 collateral and accountSnapshot.collateral positions", () => {
+    const wsPosition = {
+      positionId: "acc42:inst1",
+      instrument: 1,
+      lots: "10",
+      basis: "1000000",
+      realised: "0",
+      fees: "-500",
+      funding: "120",
+      entryPrice: "100.00",
+      mark: "101.00",
+      upnl: "10000",
+    };
+
+    const collateralFrame = decodeWsFrame(
+      JSON.stringify({
+        type: "collateral",
+        cash: "10000000",
+        xyz: "500",
+        positions: [wsPosition],
+      }),
+    );
+    expect(collateralFrame.type).toBe("collateral");
+    if (collateralFrame.type === "collateral") {
+      expect(collateralFrame.positions).toHaveLength(1);
+      expect(collateralFrame.positions?.[0]?.positionId).toBe("acc42:inst1");
+      expect(collateralFrame.positions?.[0]?.im).toBeUndefined();
+      expect(collateralFrame.positions?.[0]?.mm).toBeUndefined();
+      expect(collateralFrame.positions?.[0]?.greeks).toBeUndefined();
+    }
+
+    const snapFrame = decodeWsFrame(
+      JSON.stringify({
+        type: "accountSnapshot",
+        seq: "2000",
+        t: "1800000000000000000",
+        orders: [],
+        positions: [],
+        collateral: {
+          seq: "2000",
+          t: "1800000000000000000",
+          cash: "10000000",
+          positions: [wsPosition],
+        },
+      }),
+    );
+    expect(snapFrame.type).toBe("accountSnapshot");
+    if (snapFrame.type === "accountSnapshot") {
+      expect(snapFrame.collateral?.positions).toHaveLength(1);
+      expect(snapFrame.collateral?.positions?.[0]?.lots).toBe("10");
+    }
+  });
+
   it("rejects connect with SessionError on server error frame", async () => {
     const client = new WsClient({
       url: "wss://example.test/ws",
