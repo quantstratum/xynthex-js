@@ -1,6 +1,6 @@
 {
   "name": "@quantstratum/xynthex",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Zero-dependency TypeScript/JavaScript client library for the Xynthex exchange (REST, WebSocket, FIX 4.4, SBE Order Entry, and SBE Market Data)",
   "license": "MIT",
   "author": "Joaquin Bejar Garcia <joaquin.bejar@quantstratum.com>",

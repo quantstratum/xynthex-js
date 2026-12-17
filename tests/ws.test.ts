@@ -431,6 +431,73 @@ describe("WsClient & WebSocket frames", () => {
     }
   });
 
+  it("decodes v1.2.12 expired/priceBand cancelReason and settled.atRunStart", () => {
+    const expiredDone = decodeWsFrame(
+      JSON.stringify({
+        type: "orderDone",
+        acctSeq: "30",
+        seq: "110",
+        index: 0,
+        t: "1800000000",
+        session: 4,
+        replayed: false,
+        orderId: "9101",
+        clOrdId: "201",
+        instrument: 1,
+        side: "buy",
+        cumQty: "0",
+        cumCash: "0",
+        leaves: "0",
+        status: "cancelled",
+        terminal: "cancelled",
+        cancelReason: "expired",
+      }),
+    );
+    expect(expiredDone.type).toBe("orderDone");
+    if (expiredDone.type === "orderDone") {
+      expect(expiredDone.cancelReason).toBe("expired");
+    }
+
+    const bandDone = decodeWsFrame(
+      JSON.stringify({
+        type: "orderDone",
+        acctSeq: "31",
+        seq: "111",
+        index: 0,
+        t: "1800000001",
+        session: 4,
+        replayed: false,
+        orderId: "9102",
+        clOrdId: "202",
+        instrument: 1,
+        side: "sell",
+        cumQty: "0",
+        cumCash: "0",
+        leaves: "0",
+        status: "cancelled",
+        terminal: "cancelled",
+        cancelReason: "priceBand",
+      }),
+    );
+    expect(bandDone.type).toBe("orderDone");
+    if (bandDone.type === "orderDone") {
+      expect(bandDone.cancelReason).toBe("priceBand");
+    }
+
+    const settledFrame = decodeWsFrame(
+      JSON.stringify({
+        type: "settled",
+        instrument: 0,
+        cash: "12500",
+        atRunStart: "XYZ-20270107-1000-C",
+      }),
+    );
+    expect(settledFrame.type).toBe("settled");
+    if (settledFrame.type === "settled") {
+      expect(settledFrame.atRunStart).toBe("XYZ-20270107-1000-C");
+    }
+  });
+
   it("rejects connect with SessionError on server error frame", async () => {
     const client = new WsClient({
       url: "wss://example.test/ws",

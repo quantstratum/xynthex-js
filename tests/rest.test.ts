@@ -163,7 +163,7 @@ describe("RestClient", () => {
   });
 
   it("maps all 35 unified S1 reason codes", () => {
-    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.1");
+    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.12");
     expect(reasonCodeName(ReasonCode.UnknownInstrument)).toBe("UnknownInstrument");
     expect(reasonCodeName(ReasonCode.InsufficientCollateral)).toBe("InsufficientCollateral");
     expect(reasonCodeName(ReasonCode.ReduceOnly)).toBe("ReduceOnly");
@@ -610,5 +610,196 @@ describe("RestClient", () => {
         e.param === "positionId" &&
         e.detail === "position does not exist",
     );
+  });
+
+  it("supports v1.2.12 runs, symbol orders, fills runId, instruments runId, account previousRun, settled atRunStart, and status history.accountDropped", async () => {
+    const mock = createMockFetch((url, _headers, method) => {
+      if (method === "GET" && url.includes("/api/v1/runs")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            runs: [
+              {
+                runId: "run-2",
+                status: "running",
+                startWall: "1776000000000000000",
+                endWall: null,
+                startT: "1800000000000000000",
+                endT: null,
+              },
+              {
+                runId: "run-1",
+                status: "ended",
+                startWall: "1775000000000000000",
+                endWall: "1775500000000000000",
+                startT: "1799000000000000000",
+                endT: "1799500000000000000",
+              },
+            ],
+            next: "1775000000000000000",
+          }),
+        };
+      }
+      if (method === "POST" && url.endsWith("/api/v1/orders")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            outcome: "accepted",
+            orderId: "9901",
+            clOrdId: "5001",
+            reports: [],
+          }),
+        };
+      }
+      if (method === "GET" && url.includes("/api/v1/instruments")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            runId: "run-2",
+            defSeq: "10",
+            instruments: [],
+            feedSeq: "20",
+            releaseT: "1800000000000000000",
+          }),
+        };
+      }
+      if (method === "GET" && url.includes("/api/v1/fills")) {
+        if (url.includes("runId=missing-run")) {
+          return {
+            status: 404,
+            body: JSON.stringify({ reason: "UnknownRun" }),
+          };
+        }
+        return {
+          status: 200,
+          body: JSON.stringify({
+            runId: "run-1",
+            fills: [],
+            through: "40",
+            latest: "40",
+            oldest: "1",
+          }),
+        };
+      }
+      if (method === "GET" && url.endsWith("/api/v1/account")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            seq: "910",
+            t: "1800000000000000000",
+            positionCount: 0,
+            collateral: null,
+            liquidation: null,
+            settled: [
+              {
+                seq: "905",
+                t: "1800000000000000000",
+                instrument: 0,
+                lots: "5",
+                price: "102.50",
+                cash: "12500",
+                atRunStart: "XYZ-20270107-1000-C",
+              },
+            ],
+            previousRun: {
+              runId: "run-1",
+              realised: "50000",
+              fees: "-1500",
+              funding: "250",
+            },
+          }),
+        };
+      }
+      if (method === "GET" && url.endsWith("/api/v1/status")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            runId: "run-2",
+            phase: "live",
+            sealed: false,
+            history: {
+              state: "ok",
+              written: "1000",
+              dropped: "0",
+              skipped: "0",
+              restartStreak: "0",
+              failed: null,
+              accountDropped: "3",
+            },
+          }),
+        };
+      }
+      return { status: 200, body: "{}" };
+    });
+
+    const client = new RestClient({
+      baseUrl: "https://example.test",
+      token: "tok.v1212",
+      fetch: mock.fetch,
+    });
+
+    const runsDefault = await client.runs();
+    expect(runsDefault.runs).toHaveLength(2);
+    expect(runsDefault.runs[0]?.status).toBe("running");
+    expect(runsDefault.runs[0]?.endWall).toBeNull();
+    expect(runsDefault.next).toBe("1775000000000000000");
+
+    await client.runs({ before: 1775000000000000000n, limit: 25 });
+
+    await client.placeOrder({
+      clOrdId: 5001n,
+      symbol: "XYZ-PERP",
+      side: "buy",
+      qty: 10n,
+      ordType: "limit",
+      price: 10000n,
+      tif: "gtc",
+    });
+
+    const insts = await client.instruments("active");
+    expect(insts.runId).toBe("run-2");
+
+    const fills = await client.fills({ from: 1n, limit: 50, adl: false, runId: "run-1" });
+    expect(fills.runId).toBe("run-1");
+
+    await expect(client.fills({ runId: "missing-run" })).rejects.toSatisfy(
+      (e: unknown) => e instanceof ApiError && e.status === 404 && e.reason === "UnknownRun",
+    );
+
+    const acct = await client.account();
+    expect(acct.previousRun).toEqual({
+      runId: "run-1",
+      realised: "50000",
+      fees: "-1500",
+      funding: "250",
+    });
+    expect(acct.settled[0]?.atRunStart).toBe("XYZ-20270107-1000-C");
+
+    const status = await client.status();
+    expect(status.history?.state).toBe("ok");
+    expect(status.history?.accountDropped).toBe("3");
+
+    expect(mock.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      "GET https://example.test/api/v1/runs",
+      "GET https://example.test/api/v1/runs?before=1775000000000000000&limit=25",
+      "POST https://example.test/api/v1/orders",
+      "GET https://example.test/api/v1/instruments?status=active",
+      "GET https://example.test/api/v1/fills?from=1&limit=50&adl=false&runId=run-1",
+      "GET https://example.test/api/v1/fills?runId=missing-run",
+      "GET https://example.test/api/v1/account",
+      "GET https://example.test/api/v1/status",
+    ]);
+
+    const symbolOrderBody = JSON.parse(mock.requests[2]?.body ?? "{}") as Record<string, unknown>;
+    expect(symbolOrderBody).toEqual({
+      clOrdId: "5001",
+      symbol: "XYZ-PERP",
+      side: "buy",
+      qty: "10",
+      ordType: "limit",
+      price: "10000",
+      tif: "gtc",
+    });
+    expect("instrument" in symbolOrderBody).toBe(false);
   });
 });

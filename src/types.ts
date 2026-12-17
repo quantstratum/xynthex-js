@@ -3,7 +3,7 @@
 /**
  * Target Xynthex server release that this client version is built and verified against.
  */
-export const XYNTHEX_SERVER_VERSION = "1.2.1" as const;
+export const XYNTHEX_SERVER_VERSION = "1.2.12" as const;
 
 /**
  * Unsigned 64-bit integer encoded as a decimal digit string (`^[0-9]+$`).
@@ -248,6 +248,8 @@ export const SbeCancelReason = {
   ReplaceRejected: 8,
   SessionClose: 9,
   ReduceOnly: 10,
+  Expired: 11,
+  PriceBand: 12,
 } as const;
 export type SbeCancelReasonValue = (typeof SbeCancelReason)[keyof typeof SbeCancelReason];
 
@@ -320,6 +322,16 @@ export interface AuthConfig {
   readonly sbeOeEndpoint: string;
 }
 
+export interface HistoryStatus {
+  readonly state: "ok" | "warning" | "failed";
+  readonly written: U64String;
+  readonly dropped: U64String;
+  readonly skipped: U64String;
+  readonly restartStreak: U64String;
+  readonly failed: string | null;
+  readonly accountDropped?: U64String;
+}
+
 export interface StatusAnswer {
   readonly runId: string;
   readonly phase: string;
@@ -335,7 +347,28 @@ export interface StatusAnswer {
   readonly verifyUnverifiable?: number;
   readonly waitingFor?: string;
   readonly waitingOn?: string;
-  readonly history?: readonly Record<string, unknown>[];
+  readonly history?: HistoryStatus;
+}
+
+export type RunStatus = "running" | "ended" | "interrupted";
+
+export interface RunRow {
+  readonly runId: string;
+  readonly status: RunStatus;
+  readonly startWall: U64String;
+  readonly endWall: U64String | null;
+  readonly startT: U64String;
+  readonly endT: U64String | null;
+}
+
+export interface RunsQuery {
+  readonly before?: BigIntInput;
+  readonly limit?: number;
+}
+
+export interface RunsAnswer {
+  readonly runs: readonly RunRow[];
+  readonly next: U64String | null;
 }
 
 export interface RunAnswer {
@@ -399,6 +432,7 @@ export interface PastInstrument {
 }
 
 export interface InstrumentsAnswer {
+  readonly runId?: string;
   readonly defSeq: U64String;
   readonly instruments: readonly InstrumentDefinition[];
   readonly past?: readonly PastInstrument[];
@@ -655,7 +689,8 @@ export interface IndexQuery {
 
 export interface NewOrderBody {
   readonly clOrdId: BigIntInput;
-  readonly instrument: number;
+  readonly instrument?: number;
+  readonly symbol?: string;
   readonly side: WsSide;
   readonly qty: BigIntInput;
   readonly ordType: WsOrdType;
@@ -695,6 +730,7 @@ export interface FillsQuery {
   readonly from?: BigIntInput;
   readonly limit?: number;
   readonly adl?: boolean;
+  readonly runId?: string;
 }
 
 export interface OpenOrder {
@@ -739,6 +775,7 @@ export interface MassCancelAnswer {
 }
 
 export interface FillsAnswer {
+  readonly runId?: string;
   readonly fills: readonly Record<string, unknown>[];
   readonly through: U64String;
   readonly latest: U64String;
@@ -787,6 +824,7 @@ export interface SettledRow {
   readonly lots: SignedLotsString;
   readonly price: DecimalString;
   readonly cash: I128String;
+  readonly atRunStart?: string;
 }
 
 export interface Greeks {
@@ -827,6 +865,13 @@ export interface PositionView {
   readonly greeks?: PositionGreeks;
 }
 
+export interface AccountPreviousRun {
+  readonly runId: string;
+  readonly realised: I128String;
+  readonly fees: I128String;
+  readonly funding: I128String;
+}
+
 export interface AccountAnswer {
   readonly seq: U64String;
   readonly t: U64String;
@@ -834,6 +879,7 @@ export interface AccountAnswer {
   readonly collateral: CollateralTotals | null;
   readonly liquidation: Liquidation | null;
   readonly settled: readonly SettledRow[];
+  readonly previousRun?: AccountPreviousRun;
 }
 
 export interface PositionsQuery {
@@ -887,7 +933,9 @@ export type WsCancelReason =
   | "autoDeleverage"
   | "replaceRejected"
   | "sessionClose"
-  | "reduceOnly";
+  | "reduceOnly"
+  | "expired"
+  | "priceBand";
 
 export interface WsHelloFrame {
   readonly type: "hello";
@@ -1396,6 +1444,7 @@ export interface WsSettledFrame {
   readonly type: "settled";
   readonly instrument: number;
   readonly cash: I128String;
+  readonly atRunStart?: string;
   readonly [key: string]: unknown;
 }
 

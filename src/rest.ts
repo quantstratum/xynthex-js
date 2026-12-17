@@ -30,6 +30,8 @@ import type {
   ReferenceAnswer,
   ReplaceBody,
   RunAnswer,
+  RunsAnswer,
+  RunsQuery,
   SessionAnswer,
   StatusAnswer,
   TradesAnswer,
@@ -77,11 +79,16 @@ function extractStringField(body: unknown, field: string): string | undefined {
 function serializeNewOrderBody(body: NewOrderBody): Record<string, unknown> {
   const wire: Record<string, unknown> = {
     clOrdId: toQueryString(body.clOrdId),
-    instrument: body.instrument,
     side: body.side,
     qty: toQueryString(body.qty),
     ordType: body.ordType,
   };
+  if (body.instrument !== undefined) {
+    wire["instrument"] = body.instrument;
+  }
+  if (body.symbol !== undefined) {
+    wire["symbol"] = body.symbol;
+  }
   if (body.price !== undefined) {
     wire["price"] = body.price === null ? null : toQueryString(body.price);
   }
@@ -175,6 +182,20 @@ export class RestClient {
    */
   public async run(): Promise<RunAnswer> {
     return this.getJson<RunAnswer>("/api/v1/run", true);
+  }
+
+  /**
+   * List recorded runs (`GET /api/v1/runs`).
+   */
+  public async runs(query?: RunsQuery): Promise<RunsAnswer> {
+    const params = new URLSearchParams();
+    if (query?.before !== undefined) {
+      params.set("before", toQueryString(query.before));
+    }
+    if (query?.limit !== undefined) {
+      params.set("limit", String(query.limit));
+    }
+    return this.getJson<RunsAnswer>("/api/v1/runs", true, params);
   }
 
   /**
@@ -439,6 +460,9 @@ export class RestClient {
     }
     if (opts?.adl !== undefined) {
       params.set("adl", String(opts.adl));
+    }
+    if (opts?.runId !== undefined) {
+      params.set("runId", opts.runId);
     }
     return this.getJson<FillsAnswer>("/api/v1/fills", true, params);
   }

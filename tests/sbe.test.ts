@@ -600,7 +600,7 @@ describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
     });
     expect(() => decodeSbeOeMessage(mcr.subarray(0, SBE_HEADER_LENGTH + 62))).toThrow(CodecError);
 
-    // OrderDone (114) with cancelReason = ReduceOnly (10)
+    // OrderDone (114) with cancelReason = ReduceOnly (10), Expired (11), PriceBand (12)
     const done = new Uint8Array(SBE_HEADER_LENGTH + 89);
     writeSbeHeader(done, 0, {
       blockLength: 89,
@@ -610,12 +610,20 @@ describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
     });
     const dv = viewOf(done);
     dv.setUint8(b + 87, 1); // Cancelled
-    dv.setUint8(b + 88, SbeCancelReason.ReduceOnly);
-    const decDone = decodeSbeOeMessage(done);
-    expect(decDone.kind).toBe("orderDone");
-    if (decDone.kind === "orderDone") {
-      expect(decDone.cancelReason).toBe(10);
+    for (const expected of [
+      SbeCancelReason.ReduceOnly,
+      SbeCancelReason.Expired,
+      SbeCancelReason.PriceBand,
+    ]) {
+      dv.setUint8(b + 88, expected);
+      const decDone = decodeSbeOeMessage(done);
+      expect(decDone.kind).toBe("orderDone");
+      if (decDone.kind === "orderDone") {
+        expect(decDone.cancelReason).toBe(expected);
+      }
     }
+    expect(SbeCancelReason.Expired).toBe(11);
+    expect(SbeCancelReason.PriceBand).toBe(12);
   });
 
   it("completes SbeOeClient FIXP Negotiate -> Establish handshake over mock Duplex", async () => {

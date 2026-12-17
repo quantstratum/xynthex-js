@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/%40quantstratum%2Fxynthex)](https://www.npmjs.com/package/@quantstratum/xynthex)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-js)](https://github.com/quantstratum/xynthex-js/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.1-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.1)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.12-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.12)
 [![Node.js](https://img.shields.io/badge/node-26%2B-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/stargazers)
@@ -23,6 +23,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `@quantstratum/xynthex` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.4.x` | `1.2.12` | `1.2.12` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.3.x` | `1.2.1` | `1.2.1` (23 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.2.x` | `1.1.4` | `1.1.4` (20 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.1.x` | `1.0.12` to `1.0.13` | `1.0.12` (14 paths) | `22617` v3 / FIXP `2748` v0 | `FIX.4.4` |
@@ -30,8 +31,8 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 ## Key Features
 
 - **All Five Xynthex TLS Gateways in One Package**:
-  - **REST API (`RestClient`)**: Full access to `/auth/config` and every `/api/v1/*` route (exchange status, OpenAPI 3.1.0 spec, run metadata, instruments, reference snapshot, marks, funding, L2 books, trades, OHLCV candles, index bars, open orders, order placement/replace/cancel/mass-cancel, triggers, fills with optional `adl` filtering, session lifecycle, account snapshot (`account()`), paginated/filtered positions with optional Greeks (`positions()`, `position()`), and account equity).
-  - **WebSocket (`WsClient`)**: Real-time market data subscriptions (`instruments`, `all`, `reference`, `definitions`) and full order-entry session lifecycle (`openSession`, `closeSession`, `newOrder` with optional `postOnly`/`reduceOnly`, `cancelOrder`, `replaceOrder`, `massCancel`, `reportReplayRequest`, `placeTrigger`, `cancelTrigger`) with async iteration and listener hooks.
+  - **REST API (`RestClient`)**: Full access to `/auth/config` and every `/api/v1/*` route (exchange status with `HistoryStatus.accountDropped`, OpenAPI 3.1.0 spec, current run metadata, paginated run history (`runs()`), instruments with `runId`, reference snapshot, marks, funding, L2 books, trades, OHLCV candles, index bars, open orders, order placement by `instrument` or `symbol`, replace/cancel/mass-cancel, triggers, fills with optional `adl` and `runId` filtering, session lifecycle, account snapshot (`account()`, including `previousRun` and `settled[].atRunStart`), paginated/filtered positions with optional Greeks (`positions()`, `position()`), and account equity).
+  - **WebSocket (`WsClient`)**: Real-time market data subscriptions (`instruments`, `all`, `reference`, `definitions`) and full order-entry session lifecycle (`openSession`, `closeSession`, `newOrder` with optional `postOnly`/`reduceOnly`, `cancelOrder`, `replaceOrder`, `massCancel`, `reportReplayRequest`, `placeTrigger`, `cancelTrigger`), including `expired` and `priceBand` cancel reasons and `settled.atRunStart`, with async iteration and listener hooks.
   - **FIX 4.4 (`FixClient`)**: Complete tag-value encoder, streaming checksum-verified decoder, and TLS session client supporting `Logon (35=A)`, `Logout (35=5)`, `Heartbeat (35=0)`, `TestRequest (35=1)`, `NewOrderSingle (35=D)` (with `ExecInst (18)` for post-only/reduce-only and `OcoGroup (20021)`), `OrderCancelRequest (35=F)`, `OrderCancelReplaceRequest (35=G)`, `OrderMassCancelRequest (35=q)` / `OrderMassCancelReport (35=r)`, `SecurityListRequest (35=x)`, and `AccountReportRequest (35=U1)`.
   - **SBE Market Data (`SbeMdClient`)**: Binary SBE 1.0 (schema `22617` v4) feed client with 4-byte little-endian framing covering all 24 market-data templates (`MdLogon`, `MdSubscribe`, book snapshots/deltas, trades, marks, funding, index, option forwards, fixings, settlements, and definitions).
   - **SBE Order Entry / FIXP (`SbeOeClient`)**: Low-latency binary order entry over SBE 1.0 (schema `22617` v4, templates `100..130`, including `NewOrder.execInst`, `MassCancel (107)`, and `MassCancelReport (130)`) wrapped in FIXP session framing (schema `2748` v0, templates `1..18`) and 6-byte big-endian SOFH (`0xEB50`).
@@ -65,7 +66,7 @@ flowchart LR
 
 | Module | Role | Key Exports |
 |---|---|---|
-| `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..34`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `AccountAnswer`, `PositionView`, `PositionsAnswer`, `PositionAnswer`, `EXEC_INST_POST_ONLY`, `EXEC_INST_REDUCE_ONLY`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `SbeSide`, `SbeOrdType`, `SbeTif`, `SbeCod`, `SbeScope`, `WsServerFrame` |
+| `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..34`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `RunsAnswer`, `RunRow`, `HistoryStatus`, `AccountAnswer`, `AccountPreviousRun`, `PositionView`, `PositionsAnswer`, `PositionAnswer`, `EXEC_INST_POST_ONLY`, `EXEC_INST_REDUCE_ONLY`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `SbeCancelReason`, `SbeSide`, `SbeOrdType`, `SbeTif`, `SbeCod`, `SbeScope`, `WsServerFrame` |
 | `src/errors.ts` | Structured error hierarchy for HTTP, framing, session, and binary codec failures | `XynthexError`, `ApiError`, `ProtocolError`, `SessionError`, `CodecError` |
 | `src/rest.ts` | Native `fetch` REST client for `/auth/config` and all `/api/v1/*` endpoints | `RestClient`, `RestClientOptions`, `DEFAULT_REST_BASE_URL` |
 | `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, handshake, and async iterator | `WsClient`, `WsClientOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES` |
@@ -139,12 +140,13 @@ const rest = new RestClient({
 
 const auth = await rest.authConfig();
 const status = await rest.status();
+const { runs } = await rest.runs({ limit: 10 });
 const { instruments } = await rest.instruments("active");
 const { book } = await rest.book(1);
 const { trades } = await rest.trades(1, { limit: 20 });
 const account = await rest.account();
 const { positions } = await rest.positions({ includeGreeks: true, limit: 50 });
-const { fills } = await rest.fills({ adl: false, limit: 20 });
+const { fills } = await rest.fills({ adl: false, limit: 20, runId: status.runId });
 if (positions[0] !== undefined) {
   const { position } = await rest.position(positions[0].positionId, true);
   console.log("position mark", position.mark);
@@ -153,6 +155,7 @@ if (positions[0] !== undefined) {
 console.log({
   guestEnabled: auth.guestEnabled,
   runId: status.runId,
+  recentRuns: runs.length,
   activeInstruments: instruments.length,
   bestBid: book.bids?.[0],
   recentTrades: trades.length,
