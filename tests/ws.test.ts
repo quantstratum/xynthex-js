@@ -498,6 +498,62 @@ describe("WsClient & WebSocket frames", () => {
     }
   });
 
+  it("supports v1.2.20 openSession takeover flag and sessionClosed takenOver reason", async () => {
+    const client = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      WebSocketImpl: MockWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+    const connectPromise = client.connect();
+    const sock = MockWebSocket.lastInstance;
+    expect(sock).toBeDefined();
+    if (sock === undefined) {
+      return;
+    }
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      type: "welcome",
+      feed: 1,
+      protocol: 1,
+      heartbeatMs: 5000,
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await connectPromise;
+
+    client.openSession(1);
+    client.openSession(2, "on", false);
+    client.openSession(3, "off", true);
+
+    const sent = sock.sent.slice(1).map((s) => JSON.parse(s) as Record<string, unknown>);
+    expect(sent[0]).toEqual({ type: "openSession", id: 1, cod: "accountDefault" });
+    expect("takeover" in (sent[0] ?? {})).toBe(false);
+    expect(sent[1]).toEqual({ type: "openSession", id: 2, cod: "on" });
+    expect("takeover" in (sent[1] ?? {})).toBe(false);
+    expect(sent[2]).toEqual({ type: "openSession", id: 3, cod: "off", takeover: true });
+
+    const closedFrame = decodeWsFrame(
+      JSON.stringify({
+        type: "sessionClosed",
+        acctSeq: "40",
+        seq: "120",
+        index: 0,
+        t: "1800000005",
+        session: 1,
+        replayed: false,
+        closeReason: "takenOver",
+        cancelled: 0,
+      }),
+    );
+    expect(closedFrame.type).toBe("sessionClosed");
+    if (closedFrame.type === "sessionClosed") {
+      expect(closedFrame.closeReason).toBe("takenOver");
+      expect(closedFrame.cancelled).toBe(0);
+    }
+
+    await client.close();
+  });
+
   it("rejects connect with SessionError on server error frame", async () => {
     const client = new WsClient({
       url: "wss://example.test/ws",

@@ -321,9 +321,15 @@ export class WsClient {
 
   /**
    * Open an order entry session over this WebSocket connection.
+   * `takeover` is omitted on the wire when false or undefined.
    */
-  public openSession(id: number, cod: WsCod = "accountDefault"): void {
-    this.send({ type: "openSession", id, cod });
+  public openSession(id: number, cod: WsCod = "accountDefault", takeover?: boolean): void {
+    this.send({
+      type: "openSession",
+      id,
+      cod,
+      ...(takeover === true ? { takeover: true } : {}),
+    });
   }
 
   /**
