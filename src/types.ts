@@ -3,7 +3,7 @@
 /**
  * Target Xynthex server release that this client version is built and verified against.
  */
-export const XYNTHEX_SERVER_VERSION = "1.2.20" as const;
+export const XYNTHEX_SERVER_VERSION = "1.2.37" as const;
 
 /**
  * Unsigned 64-bit integer encoded as a decimal digit string (`^[0-9]+$`).
@@ -788,6 +788,12 @@ export interface SessionAnswer {
   readonly closed?: boolean;
 }
 
+export interface ClosedTotals {
+  readonly realised: I128String;
+  readonly fees: I128String;
+  readonly funding: I128String;
+}
+
 export interface CollateralTotals {
   readonly seq: U64String;
   readonly t: U64String;
@@ -797,6 +803,7 @@ export interface CollateralTotals {
   readonly collateral: I128String;
   readonly im: I128String;
   readonly mm: I128String;
+  readonly closed?: ClosedTotals;
 }
 
 export type LiquidationState = "started" | "ended";
@@ -1399,6 +1406,7 @@ export interface WsAccountCollateralSnapshot {
   readonly im?: I128String;
   readonly mm?: I128String;
   readonly positions?: readonly PositionView[];
+  readonly closed?: ClosedTotals;
   readonly [key: string]: unknown;
 }
 
@@ -1454,6 +1462,7 @@ export interface WsCollateralFrame {
   readonly cash: I128String;
   readonly xyz?: I128String;
   readonly positions?: readonly PositionView[];
+  readonly closed?: ClosedTotals;
   readonly [key: string]: unknown;
 }
 

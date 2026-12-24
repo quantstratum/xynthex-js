@@ -554,6 +554,47 @@ describe("WsClient & WebSocket frames", () => {
     await client.close();
   });
 
+  it("decodes v1.2.37 collateral.closed (ClosedTotals) on collateral and accountSnapshot frames", () => {
+    const closedFixture = {
+      realised: "75000",
+      fees: "-2500",
+      funding: "400",
+    };
+
+    const collateralFrame = decodeWsFrame(
+      JSON.stringify({
+        type: "collateral",
+        cash: "10050000",
+        xyz: "500",
+        closed: closedFixture,
+      }),
+    );
+    expect(collateralFrame.type).toBe("collateral");
+    if (collateralFrame.type === "collateral") {
+      expect(collateralFrame.closed).toEqual(closedFixture);
+    }
+
+    const snapFrame = decodeWsFrame(
+      JSON.stringify({
+        type: "accountSnapshot",
+        seq: "2100",
+        t: "1800000050000000000",
+        orders: [],
+        positions: [],
+        collateral: {
+          seq: "2100",
+          t: "1800000050000000000",
+          cash: "10050000",
+          closed: closedFixture,
+        },
+      }),
+    );
+    expect(snapFrame.type).toBe("accountSnapshot");
+    if (snapFrame.type === "accountSnapshot") {
+      expect(snapFrame.collateral?.closed).toEqual(closedFixture);
+    }
+  });
+
   it("rejects connect with SessionError on server error frame", async () => {
     const client = new WsClient({
       url: "wss://example.test/ws",

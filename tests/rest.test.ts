@@ -163,7 +163,7 @@ describe("RestClient", () => {
   });
 
   it("maps all 35 unified S1 reason codes", () => {
-    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.20");
+    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.37");
     expect(reasonCodeName(ReasonCode.UnknownInstrument)).toBe("UnknownInstrument");
     expect(reasonCodeName(ReasonCode.InsufficientCollateral)).toBe("InsufficientCollateral");
     expect(reasonCodeName(ReasonCode.ReduceOnly)).toBe("ReduceOnly");
@@ -801,5 +801,46 @@ describe("RestClient", () => {
       tif: "gtc",
     });
     expect("instrument" in symbolOrderBody).toBe(false);
+  });
+
+  it("supports v1.2.37 account collateral.closed (ClosedTotals)", async () => {
+    const mock = createMockFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        seq: "950",
+        t: "1800000050000000000",
+        positionCount: 1,
+        collateral: {
+          seq: "950",
+          t: "1800000050000000000",
+          cash: "10050000",
+          xyz: "500",
+          equity: "10055000",
+          collateral: "10050000",
+          im: "20000",
+          mm: "10000",
+          closed: {
+            realised: "75000",
+            fees: "-2500",
+            funding: "400",
+          },
+        },
+        liquidation: null,
+        settled: [],
+      }),
+    }));
+
+    const client = new RestClient({
+      baseUrl: "https://example.test",
+      token: "tok.v1237",
+      fetch: mock.fetch,
+    });
+
+    const acct = await client.account();
+    expect(acct.collateral?.closed).toEqual({
+      realised: "75000",
+      fees: "-2500",
+      funding: "400",
+    });
   });
 });
