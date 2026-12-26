@@ -2,7 +2,7 @@
 
 import * as tls from "node:tls";
 import type { Duplex } from "node:stream";
-import { ProtocolError, SessionError } from "./errors.js";
+import { HeartbeatTimeoutError, ProtocolError, SessionError } from "./errors.js";
 import type { BigIntInput } from "./types.js";
 
 export const FIX_BEGIN_STRING = "FIX.4.4";
@@ -737,6 +737,8 @@ export interface FixClientOptions {
   readonly senderCompId?: string;
   readonly targetCompId?: string;
   readonly tlsOptions?: tls.ConnectionOptions;
+  /** Optional override for silent-cut detection in milliseconds (default: `3 * negotiated HeartBtInt` seconds). */
+  readonly livenessTimeoutMs?: number;
   /** Optional custom Duplex stream factory for unit tests. */
   readonly connectTransport?: () => Promise<Duplex>;
 }
@@ -830,11 +832,15 @@ export class FixClient {
   private readonly senderCompId: string;
   private readonly targetCompId: string;
   private readonly tlsOptions: tls.ConnectionOptions;
+  private readonly livenessTimeoutMs: number | undefined;
   private readonly connectTransport: (() => Promise<Duplex>) | undefined;
 
   private socket: Duplex | undefined;
   private seqNum = 1;
   private closed = false;
+  private terminalError: Error | undefined;
+  private activeLivenessTimeoutMs: number | undefined;
+  private livenessTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly frameBuffer = new FixFrameBuffer();
 
   private readonly messageListeners = new Set<(msg: ParsedFixMessage) => void>();
@@ -850,6 +856,15 @@ export class FixClient {
     this.senderCompId = options.senderCompId ?? `ACC${options.accountId}`;
     this.targetCompId = options.targetCompId ?? DEFAULT_FIX_TARGET_COMP_ID;
     this.tlsOptions = options.tlsOptions ?? {};
+    if (
+      options.livenessTimeoutMs !== undefined &&
+      (!Number.isFinite(options.livenessTimeoutMs) || options.livenessTimeoutMs <= 0)
+    ) {
+      throw new SessionError(
+        `fix livenessTimeoutMs must be a positive finite number, got ${options.livenessTimeoutMs}`,
+      );
+    }
+    this.livenessTimeoutMs = options.livenessTimeoutMs;
     this.connectTransport = options.connectTransport;
   }
 
@@ -861,6 +876,10 @@ export class FixClient {
       throw new SessionError("fix client is already connected");
     }
     this.closed = false;
+    this.terminalError = undefined;
+    this.clearLivenessTimer();
+    this.activeLivenessTimeoutMs = undefined;
+    this.queue.length = 0;
     this.seqNum = 1;
 
     const sock =
@@ -907,12 +926,17 @@ export class FixClient {
     });
 
     sock.on("close", () => {
+      this.clearLivenessTimer();
       this.closed = true;
       this.socket = undefined;
       while (this.waiters.length > 0) {
         const w = this.waiters.shift();
         if (w !== undefined) {
-          w.resolve({ value: undefined, done: true });
+          if (this.terminalError !== undefined) {
+            w.reject(this.terminalError);
+          } else {
+            w.resolve({ value: undefined, done: true });
+          }
         }
       }
     });
@@ -959,6 +983,10 @@ export class FixClient {
           settled = true;
           clearTimeout(timer);
           unsub();
+          const negotiatedSec =
+            msg.heartBtInt !== undefined && msg.heartBtInt > 0 ? msg.heartBtInt : heartBtInt;
+          this.activeLivenessTimeoutMs = this.livenessTimeoutMs ?? 3 * negotiatedSec * 1_000;
+          this.resetLivenessTimer();
           resolve(msg);
         } else if (msg.kind === "logout") {
           settled = true;
@@ -1159,6 +1187,9 @@ export class FixClient {
    * Encode and write an arbitrary FIX 4.4 message, incrementing `MsgSeqNum (34)`.
    */
   public sendRaw(msgType: string, bodyFields: readonly FixField[]): void {
+    if (this.terminalError !== undefined) {
+      throw this.terminalError;
+    }
     if (this.socket === undefined || this.closed) {
       throw new SessionError("fix transport is not connected");
     }
@@ -1192,6 +1223,9 @@ export class FixClient {
   public messages(): AsyncIterableIterator<ParsedFixMessage> {
     const iterator: AsyncIterableIterator<ParsedFixMessage> = {
       next: (): Promise<IteratorResult<ParsedFixMessage>> => {
+        if (this.terminalError !== undefined) {
+          return Promise.reject(this.terminalError);
+        }
         const queued = this.queue.shift();
         if (queued !== undefined) {
           return Promise.resolve({ value: queued, done: false });
@@ -1211,6 +1245,7 @@ export class FixClient {
   }
 
   public close(): void {
+    this.clearLivenessTimer();
     this.closed = true;
     if (this.socket !== undefined) {
       this.socket.end();
@@ -1220,6 +1255,10 @@ export class FixClient {
   }
 
   private dispatch(msg: ParsedFixMessage): void {
+    if (this.terminalError !== undefined) {
+      return;
+    }
+    this.resetLivenessTimer();
     for (const listener of this.messageListeners) {
       listener(msg);
     }
@@ -1228,6 +1267,52 @@ export class FixClient {
       waiter.resolve({ value: msg, done: false });
     } else {
       this.queue.push(msg);
+    }
+  }
+
+  private clearLivenessTimer(): void {
+    if (this.livenessTimer !== undefined) {
+      clearTimeout(this.livenessTimer);
+      this.livenessTimer = undefined;
+    }
+  }
+
+  private resetLivenessTimer(): void {
+    if (
+      this.closed ||
+      this.terminalError !== undefined ||
+      this.activeLivenessTimeoutMs === undefined
+    ) {
+      return;
+    }
+    this.clearLivenessTimer();
+    const timeoutMs = this.activeLivenessTimeoutMs;
+    const timer = setTimeout(() => {
+      this.abortHeartbeatTimeout(timeoutMs);
+    }, timeoutMs);
+    timer.unref();
+    this.livenessTimer = timer;
+  }
+
+  private abortHeartbeatTimeout(timeoutMs: number): void {
+    if (this.closed || this.terminalError !== undefined) {
+      return;
+    }
+    this.clearLivenessTimer();
+    const err = new HeartbeatTimeoutError("fix", timeoutMs);
+    this.terminalError = err;
+    this.closed = true;
+    this.emitError(err);
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters.shift();
+      if (waiter !== undefined) {
+        waiter.reject(err);
+      }
+    }
+    const sock = this.socket;
+    this.socket = undefined;
+    if (sock !== undefined) {
+      sock.destroy();
     }
   }
 

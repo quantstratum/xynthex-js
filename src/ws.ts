@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { ProtocolError, SessionError, SlowConsumerError } from "./errors.js";
+import { HeartbeatTimeoutError, ProtocolError, SessionError, SlowConsumerError } from "./errors.js";
 import type {
   BigIntInput,
   WsCancelBy,
@@ -22,6 +22,7 @@ export const DEFAULT_WS_URL = "wss://xynthex.quantstratum.com/ws";
 export const MAX_WS_CLIENT_FRAME_BYTES = 65_536;
 export const WS_PROTOCOL_VERSION = 1;
 export const DEFAULT_WS_MAX_QUEUE = 4096;
+export const DEFAULT_WS_HEARTBEAT_MS = 5_000;
 
 export interface WsClientOptions {
   /** WebSocket endpoint (default: `wss://xynthex.quantstratum.com/ws`). */
@@ -34,6 +35,8 @@ export interface WsClientOptions {
   readonly handshakeTimeoutMs?: number;
   /** Maximum number of unread incoming server frames buffered before closing as a slow consumer (default: `4096`). */
   readonly maxQueueSize?: number;
+  /** Optional override for silent-cut detection in milliseconds (default: `3 * welcome.heartbeatMs`, fallback `15000`). */
+  readonly livenessTimeoutMs?: number;
   /** Optional custom WebSocket constructor (defaults to Node 26 native `globalThis.WebSocket`). */
   readonly WebSocketImpl?: typeof globalThis.WebSocket;
 }
@@ -147,12 +150,15 @@ export class WsClient {
   private readonly protocol: number;
   private readonly handshakeTimeoutMs: number;
   private readonly maxQueueSize: number;
+  private readonly livenessTimeoutMs: number | undefined;
   private readonly WebSocketImpl: typeof globalThis.WebSocket;
 
   private ws: WebSocket | undefined;
   private welcomeFrame: WsWelcomeFrame | undefined;
   private closed = false;
   private terminalError: Error | undefined;
+  private activeLivenessTimeoutMs: number | undefined;
+  private livenessTimer: ReturnType<typeof setTimeout> | undefined;
 
   private readonly messageListeners = new Set<(frame: WsServerFrame) => void>();
   private readonly errorListeners = new Set<(err: Error) => void>();
@@ -171,6 +177,15 @@ export class WsClient {
       throw new SessionError(`ws maxQueueSize must be a positive integer, got ${maxQueueSize}`);
     }
     this.maxQueueSize = maxQueueSize;
+    if (
+      options.livenessTimeoutMs !== undefined &&
+      (!Number.isFinite(options.livenessTimeoutMs) || options.livenessTimeoutMs <= 0)
+    ) {
+      throw new SessionError(
+        `ws livenessTimeoutMs must be a positive finite number, got ${options.livenessTimeoutMs}`,
+      );
+    }
+    this.livenessTimeoutMs = options.livenessTimeoutMs;
     this.WebSocketImpl = options.WebSocketImpl ?? globalThis.WebSocket;
   }
 
@@ -193,6 +208,8 @@ export class WsClient {
     }
     this.closed = false;
     this.terminalError = undefined;
+    this.clearLivenessTimer();
+    this.activeLivenessTimeoutMs = undefined;
     this.queue.length = 0;
 
     return new Promise<WsWelcomeFrame>((resolve, reject) => {
@@ -232,7 +249,12 @@ export class WsClient {
         }
       });
 
+      ws.addEventListener("pong", () => {
+        this.resetLivenessTimer();
+      });
+
       ws.addEventListener("message", (event: MessageEvent) => {
+        this.resetLivenessTimer();
         const data: unknown = event.data;
         if (typeof data !== "string") {
           const err = new ProtocolError("expected utf-8 text ws frame", "ws");
@@ -263,6 +285,10 @@ export class WsClient {
             settled = true;
             clearTimeout(timer);
             this.welcomeFrame = frame;
+            const heartbeatMs =
+              frame.heartbeatMs > 0 ? frame.heartbeatMs : DEFAULT_WS_HEARTBEAT_MS;
+            this.activeLivenessTimeoutMs = this.livenessTimeoutMs ?? 3 * heartbeatMs;
+            this.resetLivenessTimer();
             this.dispatchMessage(frame);
             resolve(frame);
             return;
@@ -283,6 +309,7 @@ export class WsClient {
       });
 
       ws.addEventListener("close", (event: CloseEvent) => {
+        this.clearLivenessTimer();
         this.closed = true;
         this.ws = undefined;
         finishReject(new SessionError(`ws closed during handshake (code ${event.code})`));
@@ -527,6 +554,7 @@ export class WsClient {
    * Close the WebSocket connection cleanly.
    */
   public async close(code = 1000, reason = ""): Promise<void> {
+    this.clearLivenessTimer();
     const ws = this.ws;
     if (ws === undefined || ws.readyState === this.WebSocketImpl.CLOSED) {
       this.closed = true;
@@ -564,6 +592,7 @@ export class WsClient {
   }
 
   private abortSlowConsumer(): void {
+    this.clearLivenessTimer();
     const err = new SlowConsumerError(this.maxQueueSize);
     this.queue.length = 0;
     this.terminalError = err;
@@ -579,6 +608,52 @@ export class WsClient {
     this.ws = undefined;
     if (ws !== undefined && ws.readyState !== this.WebSocketImpl.CLOSED) {
       ws.close(1008, "slow consumer");
+    }
+  }
+
+  private clearLivenessTimer(): void {
+    if (this.livenessTimer !== undefined) {
+      clearTimeout(this.livenessTimer);
+      this.livenessTimer = undefined;
+    }
+  }
+
+  private resetLivenessTimer(): void {
+    if (
+      this.closed ||
+      this.terminalError !== undefined ||
+      this.activeLivenessTimeoutMs === undefined
+    ) {
+      return;
+    }
+    this.clearLivenessTimer();
+    const timeoutMs = this.activeLivenessTimeoutMs;
+    const timer = setTimeout(() => {
+      this.abortHeartbeatTimeout(timeoutMs);
+    }, timeoutMs);
+    timer.unref();
+    this.livenessTimer = timer;
+  }
+
+  private abortHeartbeatTimeout(timeoutMs: number): void {
+    if (this.closed || this.terminalError !== undefined) {
+      return;
+    }
+    this.clearLivenessTimer();
+    const err = new HeartbeatTimeoutError("ws", timeoutMs);
+    this.terminalError = err;
+    this.closed = true;
+    this.emitError(err);
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters.shift();
+      if (waiter !== undefined) {
+        waiter.reject(err);
+      }
+    }
+    const ws = this.ws;
+    this.ws = undefined;
+    if (ws !== undefined && ws.readyState !== this.WebSocketImpl.CLOSED) {
+      ws.close(1001, "heartbeat timeout");
     }
   }
 

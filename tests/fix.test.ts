@@ -6,7 +6,9 @@ import {
   FIX_SOH,
   FixClient,
   FixFrameBuffer,
+  HeartbeatTimeoutError,
   ProtocolError,
+  SessionError,
   decodeFixMessage,
   encodeFixMessage,
   parseFixMessage,
@@ -545,6 +547,132 @@ describe("FIX 4.4 codec and FixClient", () => {
       expect(refused.securityRequestResult).toBe("1");
       expect(refused.text).toBe("Unsupported");
       expect(refused.instruments).toEqual([]);
+    }
+  });
+
+  it("closes with HeartbeatTimeoutError on silent cut and fails subsequent reads and sends (#16)", async () => {
+    const serverToClient = new PassThrough();
+    const duplex = new PassThrough();
+    duplex._write = (_chunk: Buffer, _enc, cb): void => {
+      cb();
+    };
+    serverToClient.on("data", (chunk: Buffer) => {
+      duplex.push(chunk);
+    });
+
+    const client = new FixClient({
+      accountId: 42,
+      token: "ed25519-tok",
+      livenessTimeoutMs: 60,
+      connectTransport: () => Promise.resolve(duplex),
+    });
+
+    await client.connect();
+    const logonPromise = client.logon({ heartBtInt: 30 });
+
+    serverToClient.write(
+      encodeFixMessage(
+        {
+          msgType: "A",
+          msgSeqNum: 1,
+          senderCompId: "XYNTHEX",
+          targetCompId: "ACC42",
+        },
+        [
+          { tag: 98, value: "0" },
+          { tag: 108, value: "30" },
+        ],
+      ),
+    );
+    await logonPromise;
+
+    const iter = client.messages();
+    const logonFrame = await iter.next();
+    expect(logonFrame.done).toBe(false);
+
+    // Server stays open and silent past 60ms liveness limit.
+    await expect(iter.next()).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof HeartbeatTimeoutError &&
+        err instanceof SessionError &&
+        err.protocol === "fix" &&
+        err.timeoutMs === 60,
+    );
+
+    await expect(iter.next()).rejects.toThrow(HeartbeatTimeoutError);
+    expect(() => {
+      client.heartbeat();
+    }).toThrow(HeartbeatTimeoutError);
+    client.close();
+  });
+
+  it("stays alive when a quiet FIX server sends periodic heartbeats (#16)", async () => {
+    const serverToClient = new PassThrough();
+    const duplex = new PassThrough();
+    duplex._write = (_chunk: Buffer, _enc, cb): void => {
+      cb();
+    };
+    serverToClient.on("data", (chunk: Buffer) => {
+      duplex.push(chunk);
+    });
+
+    const client = new FixClient({
+      accountId: 42,
+      token: "ed25519-tok",
+      livenessTimeoutMs: 75,
+      connectTransport: () => Promise.resolve(duplex),
+    });
+
+    try {
+      await client.connect();
+      const logonPromise = client.logon({ heartBtInt: 30 });
+      serverToClient.write(
+        encodeFixMessage(
+          {
+            msgType: "A",
+            msgSeqNum: 1,
+            senderCompId: "XYNTHEX",
+            targetCompId: "ACC42",
+          },
+          [
+            { tag: 98, value: "0" },
+            { tag: 108, value: "30" },
+          ],
+        ),
+      );
+      await logonPromise;
+
+      const iter = client.messages();
+      await iter.next(); // consume logon
+
+      // 4 heartbeats spaced 30ms apart = 120ms > 75ms limit
+      for (let seq = 2; seq <= 5; seq += 1) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 30);
+        });
+        serverToClient.write(
+          encodeFixMessage(
+            {
+              msgType: "0",
+              msgSeqNum: seq,
+              senderCompId: "XYNTHEX",
+              targetCompId: "ACC42",
+            },
+            [],
+          ),
+        );
+        const res = await iter.next();
+        expect(res.done).toBe(false);
+        if (!res.done) {
+          expect(res.value.kind).toBe("heartbeat");
+        }
+      }
+
+      expect(() => {
+        client.heartbeat();
+      }).not.toThrow();
+    } finally {
+      client.close();
     }
   });
 });

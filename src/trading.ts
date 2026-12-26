@@ -9,6 +9,7 @@ import type {
   OpenOrder,
   OrderAnswer,
   PlaceTriggerBody,
+  PositionsAnswer,
   WsOrdType,
   WsServerFrame,
   WsSide,
@@ -221,6 +222,12 @@ export interface PlaceAgainGroupResult {
 export interface RestTradingOptions {
   /** Starting monotonic `clOrdId` (default: `1n`). Must be `>= 1n`. */
   readonly startClOrdId?: bigint;
+  /** Maximum total time in milliseconds to retry read calls on `503 IngressFull` (default: `5000`). */
+  readonly readRetryTimeoutMs?: number;
+  /** Initial backoff delay in milliseconds between read retries (default: `200`). */
+  readonly readRetryInitialDelayMs?: number;
+  /** Maximum backoff delay in milliseconds between read retries (default: `1000`). */
+  readonly readRetryMaxDelayMs?: number;
 }
 
 /** Options for {@link RestTrading.closePosition}. */
@@ -240,6 +247,8 @@ export interface RestCloseAllOptions {
 
 /** Options for {@link RestTrading.cancelAllOrders}. */
 export interface RestCancelAllOptions {
+  readonly instrumentFilter?: number;
+  /** @deprecated Use `instrumentFilter` instead. */
   readonly instrument?: number;
   readonly triggers?: boolean;
 }
@@ -370,6 +379,74 @@ function validatePositiveStartId(value: bigint, name: string): bigint {
   }
   return value;
 }
+
+function validateNonNegativeMs(value: number, name: string): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new ProtocolError(`${name} must be a non-negative finite number, got ${value}`, "trading");
+  }
+  return value;
+}
+
+function isRetryableIngressFullError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 503 && err.reason?.startsWith("IngressFull") === true;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function assertAllowedKeys(
+  options: unknown,
+  allowed: ReadonlySet<string>,
+  methodName: string,
+): void {
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    throw new TypeError(`${methodName} options must be an object`);
+  }
+  for (const key of Object.keys(options)) {
+    if (!allowed.has(key)) {
+      const expected = [...allowed].join(", ");
+      throw new TypeError(`unknown option '${key}' in ${methodName} (allowed: ${expected})`);
+    }
+  }
+}
+
+const REST_CLOSE_POSITION_KEYS: ReadonlySet<string> = new Set([
+  "splitOversize",
+  "position",
+  "instrumentMeta",
+]);
+
+const REST_CLOSE_ALL_KEYS: ReadonlySet<string> = new Set([
+  "instrumentFilter",
+  "splitOversize",
+  "positions",
+  "instruments",
+]);
+
+const REST_CANCEL_ALL_KEYS: ReadonlySet<string> = new Set([
+  "instrumentFilter",
+  "instrument",
+  "triggers",
+]);
+
+const WS_CLOSE_POSITION_KEYS: ReadonlySet<string> = new Set(["splitOversize"]);
+
+const WS_CLOSE_ALL_KEYS: ReadonlySet<string> = new Set([
+  "instrumentFilter",
+  "splitOversize",
+]);
+
+const WS_CANCEL_ALL_KEYS: ReadonlySet<string> = new Set([
+  "instrumentFilter",
+  "triggers",
+]);
+
+const DEFAULT_READ_RETRY_TIMEOUT_MS = 5_000;
+const DEFAULT_READ_RETRY_INITIAL_DELAY_MS = 200;
+const DEFAULT_READ_RETRY_MAX_DELAY_MS = 1_000;
 
 // ---------------------------------------------------------------------------
 // Pure Planning Functions
@@ -825,10 +902,25 @@ async function executePlaceTriggersAgain(
 export class RestTrading {
   private readonly rest: RestClient;
   private clOrdIdCounter: bigint;
+  private readonly readRetryTimeoutMs: number;
+  private readonly readRetryInitialDelayMs: number;
+  private readonly readRetryMaxDelayMs: number;
 
   public constructor(rest: RestClient, options: RestTradingOptions = {}) {
     this.rest = rest;
     this.clOrdIdCounter = validatePositiveStartId(options.startClOrdId ?? 1n, "startClOrdId");
+    this.readRetryTimeoutMs = validateNonNegativeMs(
+      options.readRetryTimeoutMs ?? DEFAULT_READ_RETRY_TIMEOUT_MS,
+      "readRetryTimeoutMs",
+    );
+    this.readRetryInitialDelayMs = validateNonNegativeMs(
+      options.readRetryInitialDelayMs ?? DEFAULT_READ_RETRY_INITIAL_DELAY_MS,
+      "readRetryInitialDelayMs",
+    );
+    this.readRetryMaxDelayMs = validateNonNegativeMs(
+      options.readRetryMaxDelayMs ?? DEFAULT_READ_RETRY_MAX_DELAY_MS,
+      "readRetryMaxDelayMs",
+    );
   }
 
   /** Allocate and return the next monotonic `clOrdId`. */
@@ -846,18 +938,20 @@ export class RestTrading {
     instrument: number,
     options: RestClosePositionOptions = {},
   ): Promise<ClosePositionResult> {
+    assertAllowedKeys(options, REST_CLOSE_POSITION_KEYS, "RestTrading.closePosition");
+
     let position: PositionInput;
     if (options.position !== undefined) {
       position = options.position;
     } else {
-      const posAnswer = await this.rest.positions({ instrument });
+      const posAnswer = await this.retryRead(() => this.rest.positions({ instrument }));
       const found = posAnswer.positions.find((p) => p.instrument === instrument);
       position = found ?? { instrument, lots: 0n };
     }
 
     let instrumentMeta = options.instrumentMeta;
     if (instrumentMeta === undefined) {
-      const instAnswer = await this.rest.instruments();
+      const instAnswer = await this.retryRead(() => this.rest.instruments());
       instrumentMeta = instAnswer.instruments.find((i) => i.instrument === instrument);
     }
 
@@ -875,9 +969,12 @@ export class RestTrading {
    * Fetches all paginated positions and instruments from REST unless provided in `options`.
    */
   public async closeAllPositions(options: RestCloseAllOptions = {}): Promise<CloseAllResult> {
+    assertAllowedKeys(options, REST_CLOSE_ALL_KEYS, "RestTrading.closeAllPositions");
+
     const positions =
       options.positions ?? (await this.fetchAllPositions(options.instrumentFilter));
-    const instruments = options.instruments ?? (await this.rest.instruments()).instruments;
+    const instruments =
+      options.instruments ?? (await this.retryRead(() => this.rest.instruments())).instruments;
 
     const planOptions: PlanCloseAllOptions = {
       ...(options.instrumentFilter !== undefined
@@ -897,15 +994,33 @@ export class RestTrading {
    * orders belonging to other sessions are cancelled individually via `DELETE /api/v1/orders/{orderId}`.
    */
   public async cancelAllOrders(options: RestCancelAllOptions = {}): Promise<CancelAllResult> {
+    assertAllowedKeys(options, REST_CANCEL_ALL_KEYS, "RestTrading.cancelAllOrders");
+
+    const opts: {
+      readonly instrumentFilter?: number;
+      readonly instrument?: number;
+      readonly triggers?: boolean;
+    } = options;
+    if (
+      opts.instrumentFilter !== undefined &&
+      opts.instrument !== undefined &&
+      opts.instrumentFilter !== opts.instrument
+    ) {
+      throw new TypeError(
+        `conflicting instrumentFilter (${opts.instrumentFilter}) and deprecated instrument (${opts.instrument}) in RestTrading.cancelAllOrders`,
+      );
+    }
+    const instrumentFilter = opts.instrumentFilter ?? opts.instrument;
+
     const [ordersAnswer, sessionAnswer] = await Promise.all([
-      this.rest.orders(),
-      this.rest.session(),
+      this.retryRead(() => this.rest.orders()),
+      this.retryRead(() => this.rest.session()),
     ]);
 
     const mySession = sessionAnswer.session;
     const filtered: readonly OpenOrder[] =
-      options.instrument !== undefined
-        ? ordersAnswer.orders.filter((o) => o.instrument === options.instrument)
+      instrumentFilter !== undefined
+        ? ordersAnswer.orders.filter((o) => o.instrument === instrumentFilter)
         : ordersAnswer.orders;
 
     const ownOrders: OpenOrder[] = [];
@@ -926,7 +1041,7 @@ export class RestTrading {
     if (ownOrders.length > 0) {
       try {
         const massRes = await this.rest.massCancelOrders({
-          ...(options.instrument !== undefined ? { instrument: options.instrument } : {}),
+          ...(instrumentFilter !== undefined ? { instrument: instrumentFilter } : {}),
           triggers: options.triggers ?? false,
         });
         if (massRes.outcome === "rejected") {
@@ -1008,14 +1123,41 @@ export class RestTrading {
     return executePlaceTriggersAgain(this.triggerTransport(), groups);
   }
 
+  private async retryRead<T>(fn: () => Promise<T>): Promise<T> {
+    const deadline = Date.now() + this.readRetryTimeoutMs;
+    let delayMs = this.readRetryInitialDelayMs;
+    for (;;) {
+      try {
+        return await fn();
+      } catch (err: unknown) {
+        if (!isRetryableIngressFullError(err)) {
+          throw err;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw err;
+        }
+        const waitMs = Math.min(delayMs, remaining);
+        await sleepMs(waitMs);
+        delayMs = Math.min(
+          this.readRetryMaxDelayMs,
+          Math.max(delayMs * 2, this.readRetryInitialDelayMs),
+        );
+      }
+    }
+  }
+
   private async fetchAllPositions(instrumentFilter?: number): Promise<readonly PositionInput[]> {
     const all: PositionInput[] = [];
     let cursor: string | undefined = undefined;
     for (;;) {
-      const page = await this.rest.positions({
-        ...(instrumentFilter !== undefined ? { instrument: instrumentFilter } : {}),
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
+      const pageCursor = cursor;
+      const page: PositionsAnswer = await this.retryRead(() =>
+        this.rest.positions({
+          ...(instrumentFilter !== undefined ? { instrument: instrumentFilter } : {}),
+          ...(pageCursor !== undefined ? { cursor: pageCursor } : {}),
+        }),
+      );
       for (const pos of page.positions) {
         all.push(pos);
       }
@@ -1172,6 +1314,7 @@ export class WsTrading {
     instrumentMeta: InstrumentMetaInput | undefined,
     options: WsClosePositionOptions = {},
   ): Promise<ClosePositionResult> {
+    assertAllowedKeys(options, WS_CLOSE_POSITION_KEYS, "WsTrading.closePosition");
     const plan = planClosePosition(position, instrumentMeta, options.splitOversize ?? false);
     if (plan.skipped !== undefined) {
       return { sent: [], skipped: plan.skipped, failures: [] };
@@ -1189,6 +1332,7 @@ export class WsTrading {
     instruments: ReadonlyMap<number, InstrumentMetaInput> | readonly InstrumentMetaInput[],
     options: WsCloseAllOptions = {},
   ): Promise<CloseAllResult> {
+    assertAllowedKeys(options, WS_CLOSE_ALL_KEYS, "WsTrading.closeAllPositions");
     const planOptions: PlanCloseAllOptions = {
       ...(options.instrumentFilter !== undefined
         ? { instrumentFilter: options.instrumentFilter }
@@ -1211,6 +1355,7 @@ export class WsTrading {
     ownSessionId: number,
     options: WsCancelAllOptions = {},
   ): Promise<CancelAllResult> {
+    assertAllowedKeys(options, WS_CANCEL_ALL_KEYS, "WsTrading.cancelAllOrders");
     const filtered =
       options.instrumentFilter !== undefined
         ? openOrders.filter((o) => o.instrument === options.instrumentFilter)

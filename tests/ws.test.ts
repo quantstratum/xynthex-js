@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_WS_MAX_QUEUE,
+  HeartbeatTimeoutError,
   MAX_WS_CLIENT_FRAME_BYTES,
   ProtocolError,
   SessionError,
@@ -741,5 +742,107 @@ describe("WsClient & WebSocket frames", () => {
     expect(client.isOpen).toBe(true);
 
     await client.close();
+  });
+
+  it("closes with HeartbeatTimeoutError on silent cut and fails subsequent reads and sends (#16)", async () => {
+    const client = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      WebSocketImpl: MockWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+
+    const errors: Error[] = [];
+    client.onError((err) => {
+      errors.push(err);
+    });
+
+    const connectPromise = client.connect();
+    const sock = MockWebSocket.lastInstance;
+    expect(sock).toBeDefined();
+    if (sock === undefined) {
+      return;
+    }
+
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      type: "welcome",
+      feed: 1,
+      protocol: 1,
+      heartbeatMs: 25,
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await connectPromise;
+
+    const iter = client.messages();
+    const first = await iter.next();
+    expect(first.done).toBe(false);
+
+    // Server goes completely silent while keeping the socket open.
+    // Limit is 3 * 25 = 75ms.
+    await expect(iter.next()).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof HeartbeatTimeoutError &&
+        err instanceof SessionError &&
+        err.protocol === "ws" &&
+        err.timeoutMs === 75,
+    );
+
+    expect(client.isOpen).toBe(false);
+    expect(errors.some((e) => e instanceof HeartbeatTimeoutError)).toBe(true);
+    await expect(iter.next()).rejects.toThrow(HeartbeatTimeoutError);
+    expect(() => {
+      client.subscribe(1, "all");
+    }).toThrow(HeartbeatTimeoutError);
+  });
+
+  it("stays alive when a quiet but healthy server sends periodic heartbeats (#16)", async () => {
+    const client = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      WebSocketImpl: MockWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+
+    const connectPromise = client.connect();
+    const sock = MockWebSocket.lastInstance;
+    expect(sock).toBeDefined();
+    if (sock === undefined) {
+      return;
+    }
+
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      type: "welcome",
+      feed: 1,
+      protocol: 1,
+      heartbeatMs: 25,
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await connectPromise;
+
+    const iter = client.messages();
+    await iter.next(); // consume welcome
+
+    try {
+      // Send 4 heartbeats spaced 30ms apart (total 120ms > 75ms liveness limit)
+      for (let i = 1; i <= 4; i += 1) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 30);
+        });
+        sock.triggerServerJson({ type: "heartbeat", feedSeq: String(i), releaseT: String(i) });
+        const res = await iter.next();
+        expect(res.done).toBe(false);
+        if (!res.done) {
+          expect(res.value.type).toBe("heartbeat");
+        }
+      }
+      expect(client.isOpen).toBe(true);
+      expect(() => {
+        client.subscribe(1, "all");
+      }).not.toThrow();
+    } finally {
+      await client.close();
+    }
   });
 });

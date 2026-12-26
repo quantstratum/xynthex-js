@@ -54,7 +54,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 - **Strict TypeScript ESM + Declarations**:
   - Compiled with `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, and strict type-checked ESLint rules, shipping clean ESM modules and `.d.ts` declarations (`@quantstratum/xynthex` and `@quantstratum/xynthex/sbe`).
 - **Unified S1 Reason Codes (`0..34`) & Typed Error Hierarchy**:
-  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `CodecError`).
+  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError`).
 
 ## Architecture
 
@@ -78,7 +78,7 @@ flowchart LR
 | Module | Role | Key Exports |
 |---|---|---|
 | `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..34`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `RunsAnswer`, `RunRow`, `HistoryStatus`, `ClosedTotals`, `AccountAnswer`, `AccountPreviousRun`, `PositionView`, `PositionsAnswer`, `PositionAnswer`, `EXEC_INST_POST_ONLY`, `EXEC_INST_REDUCE_ONLY`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `SbeCancelReason`, `SbeSide`, `SbeOrdType`, `SbeTif`, `SbeCod`, `SbeScope`, `WsServerFrame` |
-| `src/errors.ts` | Structured error hierarchy for HTTP, auth, framing, session, slow-consumer, and binary codec failures | `XynthexError`, `ApiError`, `AuthError`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `CodecError` |
+| `src/errors.ts` | Structured error hierarchy for HTTP, auth, framing, session, slow-consumer, heartbeat-timeout, and binary codec failures | `XynthexError`, `ApiError`, `AuthError`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError` |
 | `src/auth.ts` | Native `fetch` account & API key client (`/auth/*`) and `bootstrapGuest` helper | `AuthClient`, `AuthClientOptions`, `bootstrapGuest`, `BootstrapGuestOptions`, `GuestSession`, `redactCreatedApiKey`, `redactGatewayToken` |
 | `src/rest.ts` | Native `fetch` REST client for `/auth/config` and all `/api/v1/*` endpoints | `RestClient`, `RestClientOptions`, `DEFAULT_REST_BASE_URL` |
 | `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, bounded unread queue, handshake, and async iterator | `WsClient`, `WsClientOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES`, `DEFAULT_WS_MAX_QUEUE` |
@@ -127,7 +127,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.8.2
+npm install github:quantstratum/xynthex-js#v0.8.3
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -234,6 +234,8 @@ Every Phase 1 account action and Phase 2 composite trading action available in t
 
 ### Composite Trading Actions (Quick Start)
 
+When a new account has just been created (for about 1 second) or immediately after a run change (for about 3 seconds), read endpoints such as `GET /api/v1/positions` may return HTTP `503` with reason `IngressFull:hub` until the account's first view is published. `RestTrading` automatically retries only read calls (`positions`, `instruments`, `orders`, `session`) on `503` `IngressFull*` with exponential backoff up to `readRetryTimeoutMs` (default `5000` ms, with `readRetryInitialDelayMs` default `200` ms and `readRetryMaxDelayMs` default `1000` ms). Write calls (order placement, cancels, and triggers) are never retried; if retries are exhausted, the original `ApiError` (preserving status `503` and `reason`) is rethrown.
+
 ```ts
 import {
   RestTrading,
@@ -337,6 +339,8 @@ console.log({
 
 `WsClient` buffers incoming server frames in an unread queue bounded by `maxQueueSize` (default `4096`, exported as `DEFAULT_WS_MAX_QUEUE`). If the application reads more slowly than messages arrive and the queue reaches `maxQueueSize`, the client clears the unread queue to bound memory, closes the WebSocket connection, and fails the next read (`ws.messages()`) as well as every later send (`send()`, `newOrder()`, and all other command methods) with `SlowConsumerError` (a subclass of `SessionError`). Consume `ws.messages()` continuously while subscribed to high-volume market data streams such as `all`.
 
+`WsClient` also detects silent network cuts: if no incoming frame arrives for `3 * welcome.heartbeatMs` (fallback `15000` ms when `heartbeatMs` is `5000` ms; overrideable via `livenessTimeoutMs`), the client closes the socket, marks the session closed, rejects any pending read on `ws.messages()`, and throws `HeartbeatTimeoutError` (a subclass of `SessionError`) on the next read and every subsequent send.
+
 ```ts
 import { WsClient } from "@quantstratum/xynthex";
 
@@ -405,6 +409,8 @@ try {
 
 Keeping a FIX session alive is the application's responsibility: `FixClient` does not run a background heartbeat timer. Call `fix.heartbeat()` at least once every `HeartBtInt` seconds (default `30` s, confirmed in `logon.heartBtInt`), and reply to any incoming `testRequest` message with `fix.heartbeat(msg.testReqId)`.
 
+`FixClient` detects silent network cuts after `3 * HeartBtInt` seconds (default `90` s, using the `HeartBtInt` confirmed in the `Logon` acknowledgement; overrideable via `livenessTimeoutMs`). If no incoming FIX frame arrives within that limit, the client destroys the socket, marks the session closed, and fails reads and subsequent sends with `HeartbeatTimeoutError`. The application must actively read (`fix.messages()` or `fix.onError()`) to notice the error promptly.
+
 ```ts
 import { FixClient } from "@quantstratum/xynthex";
 
@@ -453,6 +459,8 @@ try {
 
 ### 4. SBE Market Data
 
+`SbeMdClient` detects silent network cuts after `3 * MdLogonAck.heartbeatMs` milliseconds (default `15000` ms when `heartbeatMs` is `5000` ms; overrideable via `livenessTimeoutMs`). If no incoming SBE-MD frame arrives within that limit, the client destroys the socket, marks the session closed, and fails reads and subsequent sends with `HeartbeatTimeoutError`. The application must actively read (`md.messages()` or `md.onError()`) to notice the error promptly.
+
 ```ts
 import { SbeMdClient, SbeScope } from "@quantstratum/xynthex";
 
@@ -480,6 +488,8 @@ md.close();
 ### 5. SBE Order Entry (FIXP + SOFH)
 
 Keeping an SBE Order Entry session alive is the application's responsibility: `SbeOeClient` does not run a background keepalive timer. Call `oe.sendHeartbeat()` at least once every `session.keepaliveInterval` milliseconds (default `5000` ms, configured via `keepaliveIntervalMs` and confirmed in `EstablishmentAck`). Depending on the negotiated `clientFlow`, `sendHeartbeat()` sends a FIXP `Sequence` (`Idempotent`) or `UnsequencedHeartbeat` (`Unsequenced`) frame.
+
+`SbeOeClient` detects silent network cuts after `3 * session.keepaliveInterval` milliseconds (default `15000` ms when `keepaliveInterval` is `5000` ms; overrideable via `livenessTimeoutMs`). If no incoming FIXP or application frame arrives within that limit, the client destroys the socket, marks the session closed, and fails reads and subsequent sends with `HeartbeatTimeoutError`. The application must actively read (`oe.events()` or `oe.onError()`) to notice the error promptly.
 
 ```ts
 import { SbeOeClient, SbeCod, SbeSide, SbeOrdType, SbeTif } from "@quantstratum/xynthex";

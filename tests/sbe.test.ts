@@ -10,6 +10,7 @@ import {
   FIXP_SCHEMA_VERSION,
   FixpFlowType,
   FixpTemplate,
+  HeartbeatTimeoutError,
   LenPrefixFrameBuffer,
   MassCancelOutcome,
   MassCancelScope,
@@ -832,6 +833,217 @@ describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
           err.message === "fixp Negotiate rejected (code 99)",
       );
       client.close();
+    }
+  });
+
+  it("SbeMdClient detects silent network cut via 3x MdLogonAck.heartbeatMs and keeps healthy sessions alive (#16)", async () => {
+    const buildMdAck = (heartbeatMs: number): Uint8Array => {
+      const ack = new Uint8Array(SBE_HEADER_LENGTH + 37);
+      writeSbeHeader(ack, 0, {
+        blockLength: 37,
+        templateId: SbeMdTemplate.MdLogonAck,
+        schemaId: SBE_APP_SCHEMA_ID,
+        version: SBE_APP_SCHEMA_VERSION,
+      });
+      const v = viewOf(ack);
+      v.setUint32(SBE_HEADER_LENGTH, 1, true);
+      v.setUint32(SBE_HEADER_LENGTH + 4, 1, true);
+      v.setUint32(SBE_HEADER_LENGTH + 8, heartbeatMs, true);
+      v.setUint32(SBE_HEADER_LENGTH + 12, 100, true);
+      v.setUint32(SBE_HEADER_LENGTH + 16, 6, true);
+      writeDec128(ack, SBE_HEADER_LENGTH + 20, dec128FromString("0.001"));
+      return encodeLenPrefixFrame(ack);
+    };
+
+    const buildMdHeartbeat = (feedSeq: bigint): Uint8Array => {
+      const hb = new Uint8Array(SBE_HEADER_LENGTH + 16);
+      writeSbeHeader(hb, 0, {
+        blockLength: 16,
+        templateId: SbeMdTemplate.Heartbeat,
+        schemaId: SBE_APP_SCHEMA_ID,
+        version: SBE_APP_SCHEMA_VERSION,
+      });
+      const v = viewOf(hb);
+      v.setBigUint64(SBE_HEADER_LENGTH, feedSeq, true);
+      v.setBigUint64(SBE_HEADER_LENGTH + 8, 1000n, true);
+      return encodeLenPrefixFrame(hb);
+    };
+
+    // 1. Silent cut triggers HeartbeatTimeoutError after 3 * 25ms = 75ms
+    {
+      const duplex = new PassThrough();
+      duplex._write = (_chunk: Buffer, _enc, cb): void => {
+        duplex.push(buildMdAck(25));
+        cb();
+      };
+      const client = new SbeMdClient({
+        token: "tok",
+        connectTransport: () => Promise.resolve(duplex),
+      });
+      const ack = await client.connect();
+      expect(ack.heartbeatMs).toBe(25);
+
+      const iter = client.messages();
+      await iter.next(); // consume mdLogonAck
+
+      await expect(iter.next()).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof HeartbeatTimeoutError &&
+          err instanceof SessionError &&
+          err.protocol === "sbe-md" &&
+          err.timeoutMs === 75,
+      );
+      await expect(iter.next()).rejects.toThrow(HeartbeatTimeoutError);
+      expect(() => {
+        client.subscribe(1, SbeScope.All);
+      }).toThrow(HeartbeatTimeoutError);
+      client.close();
+    }
+
+    // 2. Quiet-but-healthy server sending periodic heartbeats stays alive
+    {
+      const duplex = new PassThrough();
+      let sentAck = false;
+      duplex._write = (_chunk: Buffer, _enc, cb): void => {
+        if (!sentAck) {
+          sentAck = true;
+          duplex.push(buildMdAck(25));
+        }
+        cb();
+      };
+      const client = new SbeMdClient({
+        token: "tok",
+        connectTransport: () => Promise.resolve(duplex),
+      });
+      try {
+        await client.connect();
+        const iter = client.messages();
+        await iter.next(); // consume mdLogonAck
+
+        for (let i = 1n; i <= 4n; i += 1n) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 30);
+          });
+          duplex.push(buildMdHeartbeat(i));
+          const res = await iter.next();
+          expect(res.done).toBe(false);
+          if (!res.done) {
+            expect(res.value.kind).toBe("heartbeat");
+          }
+        }
+        expect(() => {
+          client.subscribe(1, SbeScope.All);
+        }).not.toThrow();
+      } finally {
+        client.close();
+      }
+    }
+  });
+
+  it("SbeOeClient detects silent network cut via 3x keepaliveInterval and keeps healthy sessions alive (#16)", async () => {
+    const sid = new Uint8Array(16).fill(0x55);
+
+    const wireHandshake = (duplex: PassThrough, keepaliveInterval: number): void => {
+      const serverSofh = new SofhFrameBuffer();
+      duplex._write = (chunk: Buffer, _enc, cb): void => {
+        for (const p of serverSofh.push(new Uint8Array(chunk))) {
+          const ev = decodeSbeOeFrame(p);
+          if (ev.layer === "fixp" && ev.message.kind === "negotiate") {
+            const resp = new Uint8Array(SBE_HEADER_LENGTH + 25 + 2);
+            writeSbeHeader(resp, 0, {
+              blockLength: 25,
+              templateId: FixpTemplate.NegotiationResponse,
+              schemaId: FIXP_SCHEMA_ID,
+              version: FIXP_SCHEMA_VERSION,
+            });
+            resp.set(sid, SBE_HEADER_LENGTH);
+            viewOf(resp).setUint8(SBE_HEADER_LENGTH + 24, FixpFlowType.Idempotent);
+            duplex.push(encodeSofhFrame(resp));
+          } else if (ev.layer === "fixp" && ev.message.kind === "establish") {
+            const ack = new Uint8Array(SBE_HEADER_LENGTH + 36);
+            writeSbeHeader(ack, 0, {
+              blockLength: 36,
+              templateId: FixpTemplate.EstablishmentAck,
+              schemaId: FIXP_SCHEMA_ID,
+              version: FIXP_SCHEMA_VERSION,
+            });
+            ack.set(sid, SBE_HEADER_LENGTH);
+            const v = viewOf(ack);
+            v.setUint32(SBE_HEADER_LENGTH + 24, keepaliveInterval, true);
+            v.setBigUint64(SBE_HEADER_LENGTH + 28, 1n, true);
+            duplex.push(encodeSofhFrame(ack));
+          }
+        }
+        cb();
+      };
+    };
+
+    // 1. Silent cut triggers HeartbeatTimeoutError after 3 * 25ms = 75ms
+    {
+      const duplex = new PassThrough();
+      wireHandshake(duplex, 25);
+      const client = new SbeOeClient({
+        account: 42,
+        secret: "tok",
+        sessionId: sid,
+        keepaliveIntervalMs: 25,
+        connectTransport: () => Promise.resolve(duplex),
+      });
+      const res = await client.connect();
+      expect(res.keepaliveInterval).toBe(25);
+
+      const iter = client.events();
+      await iter.next(); // negotiationResponse
+      await iter.next(); // establishmentAck
+
+      await expect(iter.next()).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof HeartbeatTimeoutError &&
+          err instanceof SessionError &&
+          err.protocol === "sbe-oe" &&
+          err.timeoutMs === 75,
+      );
+      await expect(iter.next()).rejects.toThrow(HeartbeatTimeoutError);
+      expect(() => {
+        client.sendHeartbeat();
+      }).toThrow(HeartbeatTimeoutError);
+      client.close();
+    }
+
+    // 2. Quiet-but-healthy server sending periodic FIXP Sequence heartbeats stays alive
+    {
+      const duplex = new PassThrough();
+      wireHandshake(duplex, 25);
+      const client = new SbeOeClient({
+        account: 42,
+        secret: "tok",
+        sessionId: sid,
+        keepaliveIntervalMs: 25,
+        connectTransport: () => Promise.resolve(duplex),
+      });
+      try {
+        await client.connect();
+        const iter = client.events();
+        await iter.next(); // negotiationResponse
+        await iter.next(); // establishmentAck
+
+        for (let i = 1n; i <= 4n; i += 1n) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 30);
+          });
+          duplex.push(encodeSofhFrame(encodeFixpSequence(i)));
+          const ev = await iter.next();
+          expect(ev.done).toBe(false);
+          if (!ev.done) {
+            expect(ev.value.layer).toBe("fixp");
+          }
+        }
+        expect(() => {
+          client.sendHeartbeat();
+        }).not.toThrow();
+      } finally {
+        client.close();
+      }
     }
   });
 });
