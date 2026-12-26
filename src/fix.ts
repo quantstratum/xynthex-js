@@ -760,6 +760,7 @@ export interface FixNewOrderParams {
   readonly account?: number;
   readonly execInst?: "6" | "E" | "6 E";
   readonly triggerSource?: "1" | "2" | "3";
+  /** Shared OCO group identifier (`OcoGroup`, tag `20021`; omit if none). Manually cancelling one leg does not cancel the other. */
   readonly ocoGroup?: BigIntInput;
   readonly transactTime?: string;
 }

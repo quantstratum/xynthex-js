@@ -84,6 +84,7 @@ export interface WsPlaceTriggerParams {
   readonly price: BigIntInput;
   readonly tif: WsTriggerTif;
   readonly reduceOnly: boolean;
+  /** Shared OCO group identifier (`0n` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco: BigIntInput;
 }
 
@@ -434,6 +435,9 @@ export class WsClient {
 
   /**
    * Cancel a conditional trigger order by `clOrdId`.
+   *
+   * A trigger can only be cancelled from the same session that placed it.
+   * Manually cancelling one leg of an OCO pair does not cancel the other leg.
    */
   public cancelTrigger(reqId: BigIntInput, clOrdId: BigIntInput): void {
     this.send({
