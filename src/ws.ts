@@ -23,6 +23,8 @@ export const MAX_WS_CLIENT_FRAME_BYTES = 65_536;
 export const WS_PROTOCOL_VERSION = 1;
 export const DEFAULT_WS_MAX_QUEUE = 4096;
 export const DEFAULT_WS_HEARTBEAT_MS = 5_000;
+export const WS_CLOSE_SLOW_CONSUMER = 4008;
+export const WS_CLOSE_HEARTBEAT_TIMEOUT = 4001;
 
 export interface WsClientOptions {
   /** WebSocket endpoint (default: `wss://xynthex.quantstratum.com/ws`). */
@@ -220,7 +222,11 @@ export class WsClient {
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          ws.close();
+          try {
+            ws.close();
+          } catch {
+            // Ignore close errors during handshake timeout.
+          }
           reject(new SessionError(`ws handshake timed out after ${this.handshakeTimeoutMs} ms`));
         }
       }, this.handshakeTimeoutMs);
@@ -560,12 +566,21 @@ export class WsClient {
       this.closed = true;
       return;
     }
-    return new Promise<void>((resolve) => {
+    return new Promise<void>((resolve, reject) => {
       const onClose = (): void => {
         resolve();
       };
       ws.addEventListener("close", onClose, { once: true });
-      ws.close(code, reason);
+      try {
+        ws.close(code, reason);
+      } catch (err: unknown) {
+        ws.removeEventListener("close", onClose);
+        reject(
+          err instanceof Error
+            ? err
+            : new SessionError("failed to close ws connection", undefined, { cause: err }),
+        );
+      }
     });
   }
 
@@ -607,7 +622,11 @@ export class WsClient {
     const ws = this.ws;
     this.ws = undefined;
     if (ws !== undefined && ws.readyState !== this.WebSocketImpl.CLOSED) {
-      ws.close(1008, "slow consumer");
+      try {
+        ws.close(WS_CLOSE_SLOW_CONSUMER, "slow consumer");
+      } catch {
+        // Ignore close errors so the slow-consumer transition cannot escape an event handler.
+      }
     }
   }
 
@@ -653,7 +672,11 @@ export class WsClient {
     const ws = this.ws;
     this.ws = undefined;
     if (ws !== undefined && ws.readyState !== this.WebSocketImpl.CLOSED) {
-      ws.close(1001, "heartbeat timeout");
+      try {
+        ws.close(WS_CLOSE_HEARTBEAT_TIMEOUT, "heartbeat timeout");
+      } catch {
+        // Ignore close errors so the liveness timeout cannot escape a timer callback.
+      }
     }
   }
 

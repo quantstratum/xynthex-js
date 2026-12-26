@@ -127,7 +127,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.8.3
+npm install github:quantstratum/xynthex-js#v0.8.4
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -339,7 +339,7 @@ console.log({
 
 `WsClient` buffers incoming server frames in an unread queue bounded by `maxQueueSize` (default `4096`, exported as `DEFAULT_WS_MAX_QUEUE`). If the application reads more slowly than messages arrive and the queue reaches `maxQueueSize`, the client clears the unread queue to bound memory, closes the WebSocket connection, and fails the next read (`ws.messages()`) as well as every later send (`send()`, `newOrder()`, and all other command methods) with `SlowConsumerError` (a subclass of `SessionError`). Consume `ws.messages()` continuously while subscribed to high-volume market data streams such as `all`.
 
-`WsClient` also detects silent network cuts: if no incoming frame arrives for `3 * welcome.heartbeatMs` (fallback `15000` ms when `heartbeatMs` is `5000` ms; overrideable via `livenessTimeoutMs`), the client closes the socket, marks the session closed, rejects any pending read on `ws.messages()`, and throws `HeartbeatTimeoutError` (a subclass of `SessionError`) on the next read and every subsequent send.
+`WsClient` also detects silent network cuts after three server-announced heartbeat intervals (`3 * welcome.heartbeatMs`, falling back to `15000` ms if `heartbeatMs` is not positive; overrideable via `livenessTimeoutMs`). With the current venue this is about 3 seconds, because the venue announces `1000` ms even when the client asks for `5000` or `30000` ms. If no incoming frame arrives within that limit, the client closes the socket with application close code `4001`, marks the session closed, rejects any pending read on `ws.messages()`, and throws `HeartbeatTimeoutError` (a subclass of `SessionError`) on the next read and every subsequent send.
 
 ```ts
 import { WsClient } from "@quantstratum/xynthex";
@@ -459,7 +459,7 @@ try {
 
 ### 4. SBE Market Data
 
-`SbeMdClient` detects silent network cuts after `3 * MdLogonAck.heartbeatMs` milliseconds (default `15000` ms when `heartbeatMs` is `5000` ms; overrideable via `livenessTimeoutMs`). If no incoming SBE-MD frame arrives within that limit, the client destroys the socket, marks the session closed, and fails reads and subsequent sends with `HeartbeatTimeoutError`. The application must actively read (`md.messages()` or `md.onError()`) to notice the error promptly.
+`SbeMdClient` detects silent network cuts after three server-announced heartbeat intervals (`3 * MdLogonAck.heartbeatMs`, falling back to `15000` ms if `heartbeatMs` is not positive; overrideable via `livenessTimeoutMs`). With the current venue this is about 3 seconds, because the venue announces `1000` ms even when the client asks for `5000` or `30000` ms. If no incoming SBE-MD frame arrives within that limit, the client destroys the socket, marks the session closed, and fails reads and subsequent sends with `HeartbeatTimeoutError`. The application must actively read (`md.messages()` or `md.onError()`) to notice the error promptly.
 
 ```ts
 import { SbeMdClient, SbeScope } from "@quantstratum/xynthex";
@@ -489,7 +489,7 @@ md.close();
 
 Keeping an SBE Order Entry session alive is the application's responsibility: `SbeOeClient` does not run a background keepalive timer. Call `oe.sendHeartbeat()` at least once every `session.keepaliveInterval` milliseconds (default `5000` ms, configured via `keepaliveIntervalMs` and confirmed in `EstablishmentAck`). Depending on the negotiated `clientFlow`, `sendHeartbeat()` sends a FIXP `Sequence` (`Idempotent`) or `UnsequencedHeartbeat` (`Unsequenced`) frame.
 
-`SbeOeClient` detects silent network cuts after `3 * session.keepaliveInterval` milliseconds (default `15000` ms when `keepaliveInterval` is `5000` ms; overrideable via `livenessTimeoutMs`). If no incoming FIXP or application frame arrives within that limit, the client destroys the socket, marks the session closed, and fails reads and subsequent sends with `HeartbeatTimeoutError`. The application must actively read (`oe.events()` or `oe.onError()`) to notice the error promptly.
+`SbeOeClient` detects silent network cuts after three server-announced keepalive intervals (`3 * keepaliveInterval`, falling back to `15000` ms if `keepaliveInterval` is not positive; overrideable via `livenessTimeoutMs`). With the current venue this is about 3 seconds, because the venue announces `1000` ms even when the client asks for `5000` or `30000` ms. If no incoming FIXP or application frame arrives within that limit, the client destroys the socket, marks the session closed, and fails reads and subsequent sends with `HeartbeatTimeoutError`. The application must actively read (`oe.events()` or `oe.onError()`) to notice the error promptly.
 
 ```ts
 import { SbeOeClient, SbeCod, SbeSide, SbeOrdType, SbeTif } from "@quantstratum/xynthex";

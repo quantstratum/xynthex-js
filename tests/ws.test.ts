@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import type { IncomingMessage, Server } from "node:http";
+import type { Duplex } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_WS_MAX_QUEUE,
@@ -8,6 +12,8 @@ import {
   ProtocolError,
   SessionError,
   SlowConsumerError,
+  WS_CLOSE_HEARTBEAT_TIMEOUT,
+  WS_CLOSE_SLOW_CONSUMER,
   WsClient,
   decodeWsFrame,
   encodeWsFrame,
@@ -843,6 +849,400 @@ describe("WsClient & WebSocket frames", () => {
       }).not.toThrow();
     } finally {
       await client.close();
+    }
+  });
+
+  it("still transitions cleanly when ws.close throws inside internal abort paths (#19)", async () => {
+    class ThrowingCloseWebSocket extends MockWebSocket {
+      public override close(_code?: number, _reason?: string): void {
+        throw new Error("simulated close failure");
+      }
+    }
+
+    const slowClient = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      maxQueueSize: 2,
+      WebSocketImpl: ThrowingCloseWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+    const slowConnect = slowClient.connect();
+    const slowSock = MockWebSocket.lastInstance;
+    expect(slowSock).toBeDefined();
+    if (slowSock === undefined) {
+      return;
+    }
+    slowSock.triggerOpen();
+    slowSock.triggerServerJson({
+      type: "welcome",
+      feed: 1,
+      protocol: 1,
+      heartbeatMs: 5000,
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await slowConnect;
+
+    expect(() => {
+      for (let i = 1; i <= 4; i += 1) {
+        slowSock.triggerServerJson({ type: "heartbeat", feedSeq: String(i), releaseT: String(i) });
+      }
+    }).not.toThrow();
+    expect(slowClient.isOpen).toBe(false);
+    await expect(slowClient.messages().next()).rejects.toBeInstanceOf(SlowConsumerError);
+    expect(() => {
+      slowClient.subscribe(1, "all");
+    }).toThrow(SlowConsumerError);
+
+    const silentClient = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      WebSocketImpl: ThrowingCloseWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+    const silentConnect = silentClient.connect();
+    const silentSock = MockWebSocket.lastInstance;
+    expect(silentSock).toBeDefined();
+    if (silentSock === undefined) {
+      return;
+    }
+    silentSock.triggerOpen();
+    silentSock.triggerServerJson({
+      type: "welcome",
+      feed: 1,
+      protocol: 1,
+      heartbeatMs: 20,
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await silentConnect;
+
+    const iter = silentClient.messages();
+    await iter.next(); // consume welcome
+    await expect(iter.next()).rejects.toBeInstanceOf(HeartbeatTimeoutError);
+    expect(silentClient.isOpen).toBe(false);
+    expect(() => {
+      silentClient.subscribe(1, "all");
+    }).toThrow(HeartbeatTimeoutError);
+  });
+});
+
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+function encodeServerTextFrame(text: string): Buffer {
+  const payload = Buffer.from(text, "utf8");
+  if (payload.length < 126) {
+    return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+  }
+  const header = Buffer.alloc(4);
+  header[0] = 0x81;
+  header[1] = 126;
+  header.writeUInt16BE(payload.length, 2);
+  return Buffer.concat([header, payload]);
+}
+
+function encodeServerCloseFrame(code: number): Buffer {
+  const frame = Buffer.alloc(4);
+  frame[0] = 0x88;
+  frame[1] = 2;
+  frame.writeUInt16BE(code, 2);
+  return frame;
+}
+
+interface ParsedClientFrame {
+  readonly opcode: number;
+  readonly payload: Buffer;
+  readonly bytesConsumed: number;
+}
+
+function tryParseClientFrame(buf: Buffer): ParsedClientFrame | undefined {
+  if (buf.length < 2) {
+    return undefined;
+  }
+  const b0 = buf[0] ?? 0;
+  const b1 = buf[1] ?? 0;
+  const opcode = b0 & 0x0f;
+  const masked = (b1 & 0x80) !== 0;
+  let payloadLen = b1 & 0x7f;
+  let offset = 2;
+
+  if (payloadLen === 126) {
+    if (buf.length < 4) {
+      return undefined;
+    }
+    payloadLen = buf.readUInt16BE(2);
+    offset = 4;
+  } else if (payloadLen === 127) {
+    if (buf.length < 10) {
+      return undefined;
+    }
+    payloadLen = Number(buf.readBigUInt64BE(2));
+    offset = 10;
+  }
+
+  const maskLen = masked ? 4 : 0;
+  if (buf.length < offset + maskLen + payloadLen) {
+    return undefined;
+  }
+
+  const payload = Buffer.alloc(payloadLen);
+  if (masked) {
+    const mask = buf.subarray(offset, offset + 4);
+    const dataOffset = offset + 4;
+    for (let i = 0; i < payloadLen; i += 1) {
+      payload[i] = (buf[dataOffset + i] ?? 0) ^ (mask[i % 4] ?? 0);
+    }
+  } else {
+    buf.copy(payload, 0, offset, offset + payloadLen);
+  }
+
+  return { opcode, payload, bytesConsumed: offset + maskLen + payloadLen };
+}
+
+interface LocalWsTestServer {
+  readonly url: string;
+  readonly receivedCloseCodes: number[];
+  close(): Promise<void>;
+}
+
+async function startLocalWsServer(
+  onHello: (socket: Duplex) => void,
+): Promise<LocalWsTestServer> {
+  const sockets = new Set<Duplex>();
+  const receivedCloseCodes: number[] = [];
+
+  const server: Server = createServer();
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    sockets.add(socket);
+    socket.on("close", () => {
+      sockets.delete(socket);
+    });
+    socket.on("error", () => {
+      // Ignore socket reset errors during test teardown.
+    });
+
+    const keyHeader = req.headers["sec-websocket-key"];
+    const key = typeof keyHeader === "string" ? keyHeader : "";
+    const accept = createHash("sha1")
+      .update(key + WS_GUID)
+      .digest("base64");
+
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+        "Upgrade: websocket\r\n" +
+        "Connection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+
+    let buffer: Buffer = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+    let greeted = false;
+
+    const processBuffer = (): void => {
+      for (;;) {
+        const frame = tryParseClientFrame(buffer);
+        if (frame === undefined) {
+          return;
+        }
+        buffer = buffer.subarray(frame.bytesConsumed);
+
+        if (frame.opcode === 0x1 && !greeted) {
+          const parsed = JSON.parse(frame.payload.toString("utf8")) as { readonly type?: string };
+          if (parsed.type === "hello") {
+            greeted = true;
+            onHello(socket);
+          }
+        } else if (frame.opcode === 0x8) {
+          const code = frame.payload.length >= 2 ? frame.payload.readUInt16BE(0) : 1005;
+          receivedCloseCodes.push(code);
+          if (!socket.destroyed) {
+            socket.write(encodeServerCloseFrame(code));
+            socket.end();
+          }
+        }
+      }
+    };
+
+    socket.on("data", (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      processBuffer();
+    });
+    if (buffer.length > 0) {
+      processBuffer();
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address();
+  if (addr === null || typeof addr === "string") {
+    throw new Error("expected tcp address for local ws test server");
+  }
+
+  return {
+    url: `ws://127.0.0.1:${addr.port}/ws`,
+    receivedCloseCodes,
+    close: async (): Promise<void> => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+      });
+    },
+  };
+}
+
+describe("WsClient with Node native WebSocket (#19)", () => {
+  it("closes cleanly with SlowConsumerError without crashing Node when server floods beyond maxQueueSize", async () => {
+    const maxQueueSize = 8;
+    const server = await startLocalWsServer((socket) => {
+      socket.write(
+        encodeServerTextFrame(
+          JSON.stringify({
+            type: "welcome",
+            feed: 1,
+            protocol: 1,
+            heartbeatMs: 5000,
+            cashDecimals: 6,
+            xyzQuantum: "0.001",
+          }),
+        ),
+      );
+      for (let i = 1; i <= maxQueueSize + 16; i += 1) {
+        socket.write(
+          encodeServerTextFrame(
+            JSON.stringify({
+              type: "heartbeat",
+              feedSeq: String(i),
+              releaseT: String(1000 + i),
+            }),
+          ),
+        );
+      }
+    });
+
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown): void => {
+      uncaught.push(err);
+    };
+    process.on("uncaughtException", onUncaught);
+
+    try {
+      const client = new WsClient({
+        url: server.url,
+        token: "tok",
+        maxQueueSize,
+      });
+
+      const errors: Error[] = [];
+      let resolveSlowError: (() => void) | undefined;
+      const slowErrorSeen = new Promise<void>((resolve) => {
+        resolveSlowError = resolve;
+      });
+      client.onError((err) => {
+        errors.push(err);
+        if (err instanceof SlowConsumerError) {
+          resolveSlowError?.();
+        }
+      });
+
+      await client.connect();
+      await slowErrorSeen;
+
+      expect(uncaught).toHaveLength(0);
+      expect(client.isOpen).toBe(false);
+      expect(errors.some((e) => e instanceof SlowConsumerError)).toBe(true);
+
+      const iter = client.messages();
+      await expect(iter.next()).rejects.toBeInstanceOf(SlowConsumerError);
+      expect(() => {
+        client.subscribe(1, "all");
+      }).toThrow(SlowConsumerError);
+
+      // Give the close frame a brief moment to arrive at the local server.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+      expect(server.receivedCloseCodes).toContain(WS_CLOSE_SLOW_CONSUMER);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+      await server.close();
+    }
+  });
+
+  it("closes cleanly with HeartbeatTimeoutError without crashing Node on a silent network cut", async () => {
+    const server = await startLocalWsServer((socket) => {
+      socket.write(
+        encodeServerTextFrame(
+          JSON.stringify({
+            type: "welcome",
+            feed: 1,
+            protocol: 1,
+            heartbeatMs: 30,
+            cashDecimals: 6,
+            xyzQuantum: "0.001",
+          }),
+        ),
+      );
+      // Stay completely silent after welcome.
+    });
+
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown): void => {
+      uncaught.push(err);
+    };
+    process.on("uncaughtException", onUncaught);
+
+    try {
+      const client = new WsClient({
+        url: server.url,
+        token: "tok",
+      });
+
+      const errors: Error[] = [];
+      client.onError((err) => {
+        errors.push(err);
+      });
+
+      await client.connect();
+      const iter = client.messages();
+      const first = await iter.next();
+      expect(first.done).toBe(false);
+      if (!first.done) {
+        expect(first.value.type).toBe("welcome");
+      }
+
+      // Limit is 3 * 30 = 90 ms.
+      await expect(iter.next()).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof HeartbeatTimeoutError &&
+          err instanceof SessionError &&
+          err.protocol === "ws" &&
+          err.timeoutMs === 90,
+      );
+
+      expect(uncaught).toHaveLength(0);
+      expect(client.isOpen).toBe(false);
+      expect(errors.some((e) => e instanceof HeartbeatTimeoutError)).toBe(true);
+
+      await expect(iter.next()).rejects.toBeInstanceOf(HeartbeatTimeoutError);
+      expect(() => {
+        client.subscribe(1, "all");
+      }).toThrow(HeartbeatTimeoutError);
+
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+      expect(server.receivedCloseCodes).toContain(WS_CLOSE_HEARTBEAT_TIMEOUT);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+      await server.close();
     }
   });
 });
