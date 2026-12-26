@@ -411,6 +411,7 @@ export interface SbePlaceTriggerParams {
   readonly price: bigint;
   readonly tif: SbeTifValue;
   readonly reduceOnly: boolean;
+  /** Shared OCO group identifier (`0n` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco: bigint;
 }
 

@@ -438,6 +438,9 @@ export class RestClient {
 
   /**
    * Cancel a conditional trigger order by `clOrdId` (`DELETE /api/v1/triggers/{clOrdId}`).
+   *
+   * A trigger can only be cancelled from the same session that placed it.
+   * Manually cancelling one leg of an OCO pair does not cancel the other leg.
    */
   public async cancelTrigger(clOrdId: BigIntInput): Promise<OrderAnswer> {
     return this.requestJson<OrderAnswer>(

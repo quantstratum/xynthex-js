@@ -871,6 +871,7 @@ export interface TriggerRow {
   readonly price: U128String;
   readonly tif: "gtc" | "ioc" | "fok" | "";
   readonly reduceOnly: boolean;
+  /** Shared OCO group identifier (`"0"` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco: U64String;
 }
 
@@ -937,6 +938,7 @@ export interface PlaceTriggerBody {
   readonly price?: BigIntInput | null;
   readonly tif?: WsTif | null;
   readonly reduceOnly?: boolean;
+  /** Shared OCO group identifier (omit or `null` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco?: BigIntInput | null;
 }
 
@@ -1251,6 +1253,7 @@ export interface WsPlaceTriggerFrame {
   readonly price: U128String;
   readonly tif: WsTriggerTif;
   readonly reduceOnly: boolean;
+  /** Shared OCO group identifier (`"0"` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco: U64String;
 }
 
@@ -1598,6 +1601,7 @@ export interface WsTriggerAcceptedFrame extends WsReportHeader {
   readonly price: U128String;
   readonly tif: WsTriggerTif;
   readonly reduceOnly: boolean;
+  /** Shared OCO group identifier (`"0"` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco: U64String;
 }
 

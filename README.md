@@ -23,6 +23,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `@quantstratum/xynthex` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.8.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.7.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -37,6 +38,9 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - Full coverage of `/auth/*` routes (`health`, `config`, `openapi`, `createGuest`, `logout`, `me`, `updateAccount`, `deposit`, `listApiKeys`, `createApiKey`, `revokeApiKey`, `gatewayToken`) with both in-memory `xynthex_session` cookie mode and `account`-scoped `Authorization: Bearer` API key mode.
   - Exact `bigint` deposit serialization (`0n..=10^15n`) without passing through JavaScript `number`, `Retry-After` parsing on `429`, resilient non-JSON `5xx` handling, and automatic secret redaction in `util.inspect` and `toString()`.
   - `bootstrapGuest()` chains guest creation, optional role/COD update, optional test fund deposit, and API key minting in one call, returning pre-wired `RestClient` and WS/FIX/SBE option presets.
+- **Composite Trading Actions (`RestTrading`, `WsTrading`, & Pure Planners)**:
+  - Protocol-agnostic `bigint` planners (`planClosePosition`, `planCloseAll`, `buildTpSlTickets`) plus full REST (`RestTrading`) and WebSocket (`WsTrading`) implementations for `closePosition`, `closeAllPositions`, `cancelAllOrders` (mass cancel own session + individual cancel for other sessions), `placeTpSl` (1 or 2 legs with shared `oco = firstClOrdId` and automatic rollback if leg 2 is refused), `replaceTriggers` (place new `reduceOnly: true` triggers first; cancel old only if all new are accepted), and opt-in `placeTriggersAgain`.
+  - Respects venue wire rules: REST market orders and market child triggers omit `tif` and `price`, while WS market orders send `tif: "ioc"` and WS market child triggers send `tif: ""`.
 - **All Five Xynthex TLS Gateways in One Package**:
   - **REST API (`RestClient`)**: Full access to `/auth/config` and every `/api/v1/*` route (exchange status with `HistoryStatus.accountDropped`, OpenAPI 3.1.0 spec, current run metadata, paginated run history (`runs()`), instruments with `runId`, reference snapshot, marks, funding, L2 books, trades, OHLCV candles, index bars, open orders, order placement by `instrument` or `symbol`, replace/cancel/mass-cancel, triggers, fills with optional `adl` and `runId` filtering, session lifecycle, account snapshot (`account()`, including `collateral.closed` (`ClosedTotals`), `previousRun`, and `settled[].atRunStart`), paginated/filtered positions with optional Greeks (`positions()`, `position()`), and account equity).
   - **WebSocket (`WsClient`)**: Real-time market data subscriptions (`instruments`, `all`, `reference`, `definitions`) and full order-entry session lifecycle (`openSession` with optional session `takeover`, `closeSession`, `newOrder` with optional `postOnly`/`reduceOnly`, `cancelOrder`, `replaceOrder`, `massCancel`, `reportReplayRequest`, `placeTrigger`, `cancelTrigger`), including `collateral.closed` (`ClosedTotals`) on `collateral` and `accountSnapshot` frames, `expired` and `priceBand` cancel reasons, `takenOver` session close reason, and `settled.atRunStart`, with async iteration and listener hooks.
@@ -78,6 +82,7 @@ flowchart LR
 | `src/auth.ts` | Native `fetch` account & API key client (`/auth/*`) and `bootstrapGuest` helper | `AuthClient`, `AuthClientOptions`, `bootstrapGuest`, `BootstrapGuestOptions`, `GuestSession`, `redactCreatedApiKey`, `redactGatewayToken` |
 | `src/rest.ts` | Native `fetch` REST client for `/auth/config` and all `/api/v1/*` endpoints | `RestClient`, `RestClientOptions`, `DEFAULT_REST_BASE_URL` |
 | `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, handshake, and async iterator | `WsClient`, `WsClientOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES` |
+| `src/trading.ts` | Pure close/TP-SL planners and composite trading actions over REST and WebSocket | `planClosePosition`, `planCloseAll`, `buildTpSlTickets`, `RestTrading`, `WsTrading`, `ClosePositionResult`, `CloseAllResult`, `CancelAllResult`, `TpSlResult`, `ReplaceTriggersResult`, `PlaceAgainGroupResult` |
 | `src/fix.ts` | FIX 4.4 tag-value encoder, streaming checksum decoder, and TLS session client | `FixClient`, `FixClientOptions`, `encodeFixMessage`, `decodeFixMessage`, `parseFixMessage`, `FixFrameBuffer` |
 | `src/sbe/codec.ts` | SOFH (`0xEB50`) and 4-byte LE framing, SBE headers, 128-bit integers, and `Dec128` codecs | `SofhFrameBuffer`, `LenPrefixFrameBuffer`, `encodeSofhFrame`, `readDec128`, `writeTicks128`, `SBE_APP_SCHEMA_ID`, `FIXP_SCHEMA_ID` |
 | `src/sbe/fixp.ts` | FIXP session layer (schema `2748` v0, templates `1..18`) encoders and decoders | `FixpTemplate`, `encodeFixpNegotiate`, `encodeFixpEstablish`, `encodeFixpTerminate`, `decodeFixpMessage` |
@@ -122,7 +127,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.7.3
+npm install github:quantstratum/xynthex-js#v0.8.0
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -197,26 +202,93 @@ await auth.deposit({ cash: 5_000_000_000n });
 console.log("signed in as:", me.email, "account:", me.accountId);
 ```
 
-## Web-to-Client Action Mapping
+## Web Action Parity
 
-Every account and trading action available in the Xynthex web terminal maps directly to a client method:
+Every Phase 1 account action and Phase 2 composite trading action available in the Xynthex web terminal maps directly to client functions:
 
-| Web Terminal Action | Route / Transport | Client Method |
-|---|---|---|
-| Continue with temporary account | `POST /auth/guest` | `AuthClient.createGuest()` / `bootstrapGuest()` |
-| Log out (deletes guest account & revokes keys) | `POST /auth/logout` | `AuthClient.logout()` |
-| Profile & Funds: view account | `GET /auth/me` | `AuthClient.me()` |
-| Profile & Funds: change role / cancel on disconnect | `PATCH /auth/account` | `AuthClient.updateAccount()` |
-| Deposit test funds (cash / XYZ quanta) | `POST /auth/deposit` | `AuthClient.deposit()` |
-| API Keys: list keys | `GET /auth/api-keys` | `AuthClient.listApiKeys()` |
-| API Keys: create key | `POST /auth/api-keys` | `AuthClient.createApiKey()` |
-| API Keys: revoke key | `DELETE /auth/api-keys/{id}` | `AuthClient.revokeApiKey(id, allowSelf?)` |
-| Mint 15-minute web gateway token | `POST /auth/gateway-token` | `AuthClient.gatewayToken()` |
-| Discovery & health | `GET /auth/config`, `GET /auth/health` | `AuthClient.config()`, `AuthClient.health()` |
-| Place / replace / cancel / mass-cancel orders | REST `/api/v1/orders`, WS, FIX, SBE-OE | `RestClient.placeOrder()`, `WsClient.newOrder()`, `FixClient.newOrderSingle()`, `SbeOeClient.newOrder()` |
-| Conditional triggers (TP/SL, OCO) | REST `/api/v1/triggers`, WS, SBE-OE | `RestClient.placeTrigger()`, `WsClient.placeTrigger()`, `SbeOeClient.placeTrigger()` |
-| Balances, positions, fills, equity | REST `/api/v1/account`, `/positions`, `/fills`, `/equity` | `RestClient.account()`, `RestClient.positions()`, `RestClient.fills()`, `RestClient.equity()` |
-| Live order book, trades, marks, candles | REST + WS + SBE-MD | `RestClient.book()`, `WsClient.subscribe()`, `SbeMdClient.subscribe()` |
+| Phase | Web Terminal Action | Route / Transport | Client Method(s) |
+|---|---|---|---|
+| Phase 1 | Continue with temporary account | `POST /auth/guest` | `AuthClient.createGuest()`, `bootstrapGuest()` |
+| Phase 1 | Log out (deletes guest account & revokes keys) | `POST /auth/logout` | `AuthClient.logout()` |
+| Phase 1 | Profile & Funds: view account | `GET /auth/me` | `AuthClient.me()` |
+| Phase 1 | Profile & Funds: change role / cancel on disconnect | `PATCH /auth/account` | `AuthClient.updateAccount()` |
+| Phase 1 | Deposit test funds (cash / XYZ quanta) | `POST /auth/deposit` | `AuthClient.deposit()` |
+| Phase 1 | API Keys: list / create / revoke keys | `/auth/api-keys` | `AuthClient.listApiKeys()`, `createApiKey()`, `revokeApiKey()` |
+| Phase 1 | Mint 15-minute web gateway token | `POST /auth/gateway-token` | `AuthClient.gatewayToken()` |
+| Phase 1 | Discovery & health | `GET /auth/config`, `GET /auth/health` | `AuthClient.config()`, `AuthClient.health()` |
+| Phase 2 | Close single position (dust allowed; optional oversize split) | REST `/api/v1/orders`, WS `newOrder` | `planClosePosition()`, `RestTrading.closePosition()`, `WsTrading.closePosition()` |
+| Phase 2 | Close all positions (excludes Spot; skips oversize unless split) | REST `/api/v1/orders`, WS `newOrder` | `planCloseAll()`, `RestTrading.closeAllPositions()`, `WsTrading.closeAllPositions()` |
+| Phase 2 | Cancel all account orders (own mass-cancel + other-session cancels) | REST `/api/v1/orders`, WS `massCancel` + `cancelOrder` | `RestTrading.cancelAllOrders()`, `WsTrading.cancelAllOrders()` |
+| Phase 2 | Place TP/SL (1 leg or 2-leg OCO with automatic rollback on leg 2 refusal) | REST `/api/v1/triggers`, WS `placeTrigger` | `buildTpSlTickets()`, `RestTrading.placeTpSl()`, `WsTrading.placeTpSl()` |
+| Phase 2 | Replace TP/SL triggers (new `reduceOnly` first; old kept on refusal) | REST `/api/v1/triggers`, WS `placeTrigger` + `cancelTrigger` | `RestTrading.replaceTriggers()`, `WsTrading.replaceTriggers()` |
+| Phase 2 | Re-place lost triggers (opt-in explicit user action only) | REST `/api/v1/triggers`, WS `placeTrigger` | `RestTrading.placeTriggersAgain()`, `WsTrading.placeTriggersAgain()` |
+| Core | Place / replace / cancel / mass-cancel raw orders | REST `/api/v1/orders`, WS, FIX, SBE-OE | `RestClient.placeOrder()`, `WsClient.newOrder()`, `FixClient.newOrderSingle()`, `SbeOeClient.newOrder()` |
+| Core | Balances, positions, fills, equity | REST `/api/v1/account`, `/positions`, `/fills`, `/equity` | `RestClient.account()`, `RestClient.positions()`, `RestClient.fills()`, `RestClient.equity()` |
+| Core | Live order book, trades, marks, candles | REST + WS + SBE-MD | `RestClient.book()`, `WsClient.subscribe()`, `SbeMdClient.subscribe()` |
+
+### Important Trigger & OCO Rules
+
+- **Session-bound trigger cancellation**: A conditional trigger can only be cancelled from the same session that placed it (the WS session that placed it, or the REST session if placed via REST).
+- **OCO manual cancellation**: `oco` is a shared OCO group identifier (`0n` when unused; `firstClOrdId` for a 2-leg TP/SL pair). Only a firing leg causes the venue to cancel the rest of the OCO group; manually cancelling one leg does **not** cancel the other leg.
+- **Opt-in trigger re-placement**: `placeTriggersAgain()` is strictly opt-in and never runs automatically.
+
+### Composite Trading Actions (Quick Start)
+
+```ts
+import {
+  RestTrading,
+  bootstrapGuest,
+  buildTpSlTickets,
+} from "@quantstratum/xynthex";
+
+const session = await bootstrapGuest({
+  baseUrl: "https://xynthex.quantstratum.com",
+  role: "retail",
+  cancelOnDisconnect: true,
+  cash: 10_000_000_000n,
+  label: "composite-trading-demo",
+  scopes: ["trade", "account"],
+});
+
+try {
+  const trading = new RestTrading(session.rest, { startClOrdId: 1000n });
+
+  // 1. Cancel all open orders across own and other sessions
+  const cancelled = await trading.cancelAllOrders();
+  console.log("mass cancelled:", cancelled.massCancelledCount, "individual:", cancelled.individualCancelled.length);
+
+  // 2. Place a 2-leg OCO TP/SL for a long position on instrument 1 (rolls back leg 1 if leg 2 is refused)
+  const tpSl = await trading.placeTpSl({
+    instrument: 1,
+    positionLots: 10n,
+    tpLevel: 120_000n,
+    slLevel: 90_000n,
+  });
+  console.log("ocoGroup:", tpSl.ocoGroup, "placed:", tpSl.placed.length, "rolledBack:", tpSl.rolledBack.length);
+
+  // 3. Replace existing triggers safely (places new reduceOnly legs first; keeps old legs if refused)
+  if (tpSl.placed.length > 0) {
+    const updatedTickets = buildTpSlTickets({
+      instrument: 1,
+      positionLots: 10n,
+      tpLevel: 125_000n,
+      slLevel: 92_000n,
+    });
+    const replaced = await trading.replaceTriggers(
+      tpSl.placed.map((leg) => leg.clOrdId),
+      updatedTickets,
+    );
+    console.log("oldKept:", replaced.oldKept, "cancelledOld:", replaced.cancelledOld.length);
+  }
+
+  // 4. Close all non-spot positions at market (skips oversize unless splitOversize: true)
+  const closed = await trading.closeAllPositions({ splitOversize: true });
+  console.log("close orders sent:", closed.sent.length, "skipped:", closed.skipped.length);
+} finally {
+  // Always clean up temporary guest accounts
+  await session.auth.logout();
+}
+```
 
 Export your unified Xynthex API key before running the trading examples below:
 
@@ -464,6 +536,7 @@ xynthex-js/
 │   ├── auth.ts           # Native fetch account & API key client (/auth/*) + bootstrapGuest
 │   ├── rest.ts           # Native fetch REST client (/api/v1/* + /auth/config)
 │   ├── ws.ts             # Native WebSocket client (/ws)
+│   ├── trading.ts        # Pure close/TP-SL planners and RestTrading / WsTrading actions
 │   ├── fix.ts            # FIX 4.4 encoder, decoder, and TLS client
 │   └── sbe/
 │       ├── index.ts      # SBE subpath barrel exports (@quantstratum/xynthex/sbe)
@@ -475,6 +548,7 @@ xynthex-js/
 │   ├── auth.test.ts      # AuthClient, bigint deposit, cookie, redaction, and bootstrapGuest tests
 │   ├── rest.test.ts      # REST client unit and error-handling tests
 │   ├── ws.test.ts        # WebSocket framing, handshake, and order-entry tests
+│   ├── trading.test.ts   # Pure planners and REST/WS composite trading action tests
 │   ├── fix.test.ts       # FIX 4.4 wire encoding, checksum, and session tests
 │   └── sbe.test.ts       # SOFH, FIXP, Dec128, SBE-MD, and SBE-OE wire-fidelity tests
 ├── rules/
