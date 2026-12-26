@@ -3,7 +3,7 @@
 /**
  * Target Xynthex server release that this client version is built and verified against.
  */
-export const XYNTHEX_SERVER_VERSION = "1.2.61" as const;
+export const XYNTHEX_SERVER_VERSION = "1.2.62" as const;
 
 /**
  * Unsigned 64-bit integer encoded as a decimal digit string (`^[0-9]+$`).
@@ -1315,6 +1315,8 @@ export interface WsErrorFrame {
   readonly reason: string;
   readonly id?: number;
   readonly instrument?: number;
+  readonly reqId?: U64String;
+  readonly clOrdId?: U64String;
 }
 
 export interface WsSubscribedFrame {

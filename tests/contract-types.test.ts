@@ -565,6 +565,13 @@ describe("v1.2.60 WebSocket contract types", () => {
       instrument: 999,
     } satisfies WsErrorFrame;
 
+    const orderErrorFrame = {
+      type: "error",
+      reason: "SessionNotOpen",
+      reqId: "100",
+      clOrdId: "1001",
+    } satisfies WsErrorFrame;
+
     const subscribed = {
       type: "subscribed",
       id: 1,
@@ -1215,6 +1222,7 @@ describe("v1.2.60 WebSocket contract types", () => {
     const allServerFrames: readonly WsServerFrame[] = [
       welcome,
       errorFrame,
+      orderErrorFrame,
       subscribed,
       definitionsEnd,
       SAMPLE_INSTRUMENT,
@@ -1262,7 +1270,7 @@ describe("v1.2.60 WebSocket contract types", () => {
       collateral,
     ];
 
-    expect(allServerFrames).toHaveLength(47);
+    expect(allServerFrames).toHaveLength(48);
     for (const frame of allServerFrames) {
       const decoded = decodeWsFrame(JSON.stringify(frame));
       expect(decoded).toEqual(frame);

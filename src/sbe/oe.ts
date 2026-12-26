@@ -50,6 +50,50 @@ import {
 export const DEFAULT_SBE_OE_HOST = "xynthex.quantstratum.com";
 export const DEFAULT_SBE_OE_PORT = 9879;
 
+const NEGOTIATION_REJECT_CODES: Readonly<Record<number, string>> = {
+  0: "Credentials",
+  1: "FlowTypeNotSupported",
+  2: "DuplicateId",
+  3: "Unspecified",
+};
+
+const ESTABLISHMENT_REJECT_CODES: Readonly<Record<number, string>> = {
+  0: "Unnegotiated",
+  1: "AlreadyEstablished",
+  2: "SessionBlocked",
+  3: "KeepaliveInterval",
+  4: "Credentials",
+  5: "Unspecified",
+};
+
+/**
+ * Look up the FIXP `NegotiationReject` code name (`0..3`), or return the numeric code as a string if unknown.
+ */
+export function negotiationRejectCodeName(code: number): string {
+  return NEGOTIATION_REJECT_CODES[code] ?? String(code);
+}
+
+/**
+ * Look up the FIXP `EstablishmentReject` code name (`0..5`), or return the numeric code as a string if unknown.
+ */
+export function establishmentRejectCodeName(code: number): string {
+  return ESTABLISHMENT_REJECT_CODES[code] ?? String(code);
+}
+
+function formatFixpReject(
+  step: "Negotiate" | "Establish",
+  code: number,
+  reason: string,
+): string {
+  const names = step === "Negotiate" ? NEGOTIATION_REJECT_CODES : ESTABLISHMENT_REJECT_CODES;
+  const known = names[code];
+  const label = known !== undefined ? `${known}, code ${code}` : `code ${code}`;
+  const trimmed = reason.trim();
+  return trimmed.length > 0
+    ? `fixp ${step} rejected (${label}): ${trimmed}`
+    : `fixp ${step} rejected (${label})`;
+}
+
 export const SbeOeTemplate = {
   Credentials: 100,
   NewOrder: 101,
@@ -1023,7 +1067,7 @@ export class SbeOeClient {
             }),
           );
         } else if (m.kind === "negotiationReject") {
-          fail(new SessionError(`fixp negotiate rejected (${m.code}): ${m.reason}`, m.code));
+          fail(new SessionError(formatFixpReject("Negotiate", m.code, m.reason), m.code));
         } else if (m.kind === "establishmentAck") {
           settled = true;
           clearTimeout(timer);
@@ -1035,7 +1079,7 @@ export class SbeOeClient {
             nextSeqNo: m.nextSeqNo,
           });
         } else if (m.kind === "establishmentReject") {
-          fail(new SessionError(`fixp establish rejected (${m.code}): ${m.reason}`, m.code));
+          fail(new SessionError(formatFixpReject("Establish", m.code, m.reason), m.code));
         }
       });
 
