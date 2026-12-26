@@ -104,6 +104,25 @@ export class SessionError extends XynthexError {
 }
 
 /**
+ * Error raised when incoming WebSocket frames fill the unread message queue
+ * faster than the application consumes them.
+ */
+export class SlowConsumerError extends SessionError {
+  public override readonly code = "SLOW_CONSUMER";
+  public readonly maxQueueSize: number;
+
+  public constructor(maxQueueSize: number, message?: string, options?: ErrorOptions) {
+    super(
+      message ?? `ws unread message queue exceeded limit of ${maxQueueSize} messages`,
+      undefined,
+      options,
+    );
+    this.name = "SlowConsumerError";
+    this.maxQueueSize = maxQueueSize;
+  }
+}
+
+/**
  * Error raised when binary or text encoding/decoding fails (truncated buffer,
  * invalid block length, schema mismatch, or out-of-range integer).
  */
