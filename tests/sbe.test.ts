@@ -33,6 +33,7 @@ import {
   SbeTif,
   SbeTriggerOp,
   SbeTriggerSource,
+  SessionError,
   SofhFrameBuffer,
   dec128FromString,
   dec128ToString,
@@ -65,6 +66,8 @@ import {
   encodeReplaceOrder,
   encodeReportReplayRequest,
   encodeSofhFrame,
+  establishmentRejectCodeName,
+  negotiationRejectCodeName,
   readDec128,
   readQuanta128,
   readSbeHeader,
@@ -699,5 +702,136 @@ describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
     client.terminate(0, "done");
 
     expect(sentFrames).toHaveLength(5); // Negotiate, Establish, NewOrder, MassCancel, Terminate
+  });
+
+  it("names FIXP NegotiationReject and EstablishmentReject codes and steps on handshake rejection", async () => {
+    const sid = new Uint8Array(16).fill(0x44);
+
+    const buildRejectFrame = (templateId: number, code: number, reason: string): Uint8Array => {
+      const reasonBytes = new TextEncoder().encode(reason);
+      const buf = new Uint8Array(SBE_HEADER_LENGTH + 25 + 2 + reasonBytes.byteLength);
+      writeSbeHeader(buf, 0, {
+        blockLength: 25,
+        templateId,
+        schemaId: FIXP_SCHEMA_ID,
+        version: FIXP_SCHEMA_VERSION,
+      });
+      buf.set(sid, SBE_HEADER_LENGTH);
+      const v = viewOf(buf);
+      v.setBigUint64(SBE_HEADER_LENGTH + 16, 1n, true);
+      v.setUint8(SBE_HEADER_LENGTH + 24, code);
+      v.setUint16(SBE_HEADER_LENGTH + 25, reasonBytes.byteLength, true);
+      buf.set(reasonBytes, SBE_HEADER_LENGTH + 27);
+      return encodeSofhFrame(buf);
+    };
+
+    expect(negotiationRejectCodeName(0)).toBe("Credentials");
+    expect(negotiationRejectCodeName(1)).toBe("FlowTypeNotSupported");
+    expect(negotiationRejectCodeName(2)).toBe("DuplicateId");
+    expect(negotiationRejectCodeName(3)).toBe("Unspecified");
+    expect(negotiationRejectCodeName(99)).toBe("99");
+
+    expect(establishmentRejectCodeName(0)).toBe("Unnegotiated");
+    expect(establishmentRejectCodeName(1)).toBe("AlreadyEstablished");
+    expect(establishmentRejectCodeName(2)).toBe("SessionBlocked");
+    expect(establishmentRejectCodeName(3)).toBe("KeepaliveInterval");
+    expect(establishmentRejectCodeName(4)).toBe("Credentials");
+    expect(establishmentRejectCodeName(5)).toBe("Unspecified");
+    expect(establishmentRejectCodeName(99)).toBe("99");
+
+    // 1. NegotiationReject code 0 (Credentials) with empty reason text
+    {
+      const duplex = new PassThrough();
+      const serverSofh = new SofhFrameBuffer();
+      duplex._write = (chunk: Buffer, _enc, cb): void => {
+        for (const p of serverSofh.push(new Uint8Array(chunk))) {
+          const ev = decodeSbeOeFrame(p);
+          if (ev.layer === "fixp" && ev.message.kind === "negotiate") {
+            duplex.push(buildRejectFrame(FixpTemplate.NegotiationReject, 0, ""));
+          }
+        }
+        cb();
+      };
+      const client = new SbeOeClient({
+        account: 42,
+        secret: "bad-key",
+        sessionId: sid,
+        connectTransport: () => Promise.resolve(duplex),
+      });
+      await expect(client.connect()).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof SessionError &&
+          err.reasonCode === 0 &&
+          err.message === "fixp Negotiate rejected (Credentials, code 0)",
+      );
+      client.close();
+    }
+
+    // 2. EstablishmentReject code 0 (Unnegotiated) with reason text
+    {
+      const duplex = new PassThrough();
+      const serverSofh = new SofhFrameBuffer();
+      duplex._write = (chunk: Buffer, _enc, cb): void => {
+        for (const p of serverSofh.push(new Uint8Array(chunk))) {
+          const ev = decodeSbeOeFrame(p);
+          if (ev.layer === "fixp" && ev.message.kind === "negotiate") {
+            const resp = new Uint8Array(SBE_HEADER_LENGTH + 25 + 2);
+            writeSbeHeader(resp, 0, {
+              blockLength: 25,
+              templateId: FixpTemplate.NegotiationResponse,
+              schemaId: FIXP_SCHEMA_ID,
+              version: FIXP_SCHEMA_VERSION,
+            });
+            resp.set(sid, SBE_HEADER_LENGTH);
+            viewOf(resp).setUint8(SBE_HEADER_LENGTH + 24, FixpFlowType.Idempotent);
+            duplex.push(encodeSofhFrame(resp));
+          } else if (ev.layer === "fixp" && ev.message.kind === "establish") {
+            duplex.push(buildRejectFrame(FixpTemplate.EstablishmentReject, 0, "not negotiated"));
+          }
+        }
+        cb();
+      };
+      const client = new SbeOeClient({
+        account: 42,
+        secret: "sbe-secret",
+        sessionId: sid,
+        connectTransport: () => Promise.resolve(duplex),
+      });
+      await expect(client.connect()).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof SessionError &&
+          err.reasonCode === 0 &&
+          err.message === "fixp Establish rejected (Unnegotiated, code 0): not negotiated",
+      );
+      client.close();
+    }
+
+    // 3. Unknown reject code shown as a number
+    {
+      const duplex = new PassThrough();
+      const serverSofh = new SofhFrameBuffer();
+      duplex._write = (chunk: Buffer, _enc, cb): void => {
+        for (const p of serverSofh.push(new Uint8Array(chunk))) {
+          const ev = decodeSbeOeFrame(p);
+          if (ev.layer === "fixp" && ev.message.kind === "negotiate") {
+            duplex.push(buildRejectFrame(FixpTemplate.NegotiationReject, 99, ""));
+          }
+        }
+        cb();
+      };
+      const client = new SbeOeClient({
+        account: 42,
+        secret: "sbe-secret",
+        sessionId: sid,
+        connectTransport: () => Promise.resolve(duplex),
+      });
+      await expect(client.connect()).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof SessionError &&
+          err.reasonCode === 99 &&
+          err.message === "fixp Negotiate rejected (code 99)",
+      );
+      client.close();
+    }
   });
 });
