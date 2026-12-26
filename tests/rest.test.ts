@@ -416,8 +416,8 @@ describe("RestClient", () => {
     expect(ref.reference.index?.stale).toBe(false);
 
     const book = await client.book(0);
-    expect(book.book.levels?.[0]?.side).toBe("bid");
-    expect(book.book.levels?.[1]?.side).toBe("ask");
+    expect(book.book.levels[0]?.side).toBe("bid");
+    expect(book.book.levels[1]?.side).toBe("ask");
   });
 
   it("supports v1.2.1 account, positions, position, and fills adl endpoints", async () => {
