@@ -163,7 +163,7 @@ describe("RestClient", () => {
   });
 
   it("maps all 35 unified S1 reason codes", () => {
-    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.37");
+    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.60");
     expect(reasonCodeName(ReasonCode.UnknownInstrument)).toBe("UnknownInstrument");
     expect(reasonCodeName(ReasonCode.InsufficientCollateral)).toBe("InsufficientCollateral");
     expect(reasonCodeName(ReasonCode.ReduceOnly)).toBe("ReduceOnly");

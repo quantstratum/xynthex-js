@@ -50,6 +50,32 @@ export class ApiError extends XynthexError {
 }
 
 /**
+ * Options for constructing an {@link AuthError}.
+ */
+export interface AuthErrorOptions extends ErrorOptions {
+  readonly path?: string | undefined;
+  readonly retryAfter?: number | undefined;
+}
+
+/**
+ * Error returned by the Xynthex account API (`/auth/*`) when an HTTP request
+ * fails, returns a non-2xx status code, or fails client-side validation.
+ */
+export class AuthError extends XynthexError {
+  public readonly status: number;
+  public readonly path: string | undefined;
+  public readonly retryAfter: number | undefined;
+
+  public constructor(status: number, message: string, options?: AuthErrorOptions) {
+    super(message, "AUTH_ERROR", options);
+    this.name = "AuthError";
+    this.status = status;
+    this.path = options?.path;
+    this.retryAfter = options?.retryAfter;
+  }
+}
+
+/**
  * Error raised when a wire-level protocol violation occurs (framing,
  * unexpected message type, bad checksum, or frame size limit exceeded).
  */

@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/%40quantstratum%2Fxynthex)](https://www.npmjs.com/package/@quantstratum/xynthex)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-js)](https://github.com/quantstratum/xynthex-js/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.37-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.37)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.60-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.60)
 [![Node.js](https://img.shields.io/badge/node-26%2B-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/stargazers)
@@ -23,6 +23,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `@quantstratum/xynthex` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.7.x` | `1.2.60` | `1.2.60` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.4.x` | `1.2.12` | `1.2.12` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -32,6 +33,10 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 ## Key Features
 
+- **Account Management & Zero-Browser Bootstrap (`AuthClient` & `bootstrapGuest`)**:
+  - Full coverage of `/auth/*` routes (`health`, `config`, `openapi`, `createGuest`, `logout`, `me`, `updateAccount`, `deposit`, `listApiKeys`, `createApiKey`, `revokeApiKey`, `gatewayToken`) with both in-memory `xynthex_session` cookie mode and `account`-scoped `Authorization: Bearer` API key mode.
+  - Exact `bigint` deposit serialization (`0n..=10^15n`) without passing through JavaScript `number`, `Retry-After` parsing on `429`, resilient non-JSON `5xx` handling, and automatic secret redaction in `util.inspect` and `toString()`.
+  - `bootstrapGuest()` chains guest creation, optional role/COD update, optional test fund deposit, and API key minting in one call, returning pre-wired `RestClient` and WS/FIX/SBE option presets.
 - **All Five Xynthex TLS Gateways in One Package**:
   - **REST API (`RestClient`)**: Full access to `/auth/config` and every `/api/v1/*` route (exchange status with `HistoryStatus.accountDropped`, OpenAPI 3.1.0 spec, current run metadata, paginated run history (`runs()`), instruments with `runId`, reference snapshot, marks, funding, L2 books, trades, OHLCV candles, index bars, open orders, order placement by `instrument` or `symbol`, replace/cancel/mass-cancel, triggers, fills with optional `adl` and `runId` filtering, session lifecycle, account snapshot (`account()`, including `collateral.closed` (`ClosedTotals`), `previousRun`, and `settled[].atRunStart`), paginated/filtered positions with optional Greeks (`positions()`, `position()`), and account equity).
   - **WebSocket (`WsClient`)**: Real-time market data subscriptions (`instruments`, `all`, `reference`, `definitions`) and full order-entry session lifecycle (`openSession` with optional session `takeover`, `closeSession`, `newOrder` with optional `postOnly`/`reduceOnly`, `cancelOrder`, `replaceOrder`, `massCancel`, `reportReplayRequest`, `placeTrigger`, `cancelTrigger`), including `collateral.closed` (`ClosedTotals`) on `collateral` and `accountSnapshot` frames, `expired` and `priceBand` cancel reasons, `takenOver` session close reason, and `settled.atRunStart`, with async iteration and listener hooks.
@@ -45,7 +50,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 - **Strict TypeScript ESM + Declarations**:
   - Compiled with `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, and strict type-checked ESLint rules, shipping clean ESM modules and `.d.ts` declarations (`@quantstratum/xynthex` and `@quantstratum/xynthex/sbe`).
 - **Unified S1 Reason Codes (`0..34`) & Typed Error Hierarchy**:
-  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`, `ProtocolError`, `SessionError`, `CodecError`).
+  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `CodecError`).
 
 ## Architecture
 
@@ -69,7 +74,8 @@ flowchart LR
 | Module | Role | Key Exports |
 |---|---|---|
 | `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..34`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `RunsAnswer`, `RunRow`, `HistoryStatus`, `ClosedTotals`, `AccountAnswer`, `AccountPreviousRun`, `PositionView`, `PositionsAnswer`, `PositionAnswer`, `EXEC_INST_POST_ONLY`, `EXEC_INST_REDUCE_ONLY`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `SbeCancelReason`, `SbeSide`, `SbeOrdType`, `SbeTif`, `SbeCod`, `SbeScope`, `WsServerFrame` |
-| `src/errors.ts` | Structured error hierarchy for HTTP, framing, session, and binary codec failures | `XynthexError`, `ApiError`, `ProtocolError`, `SessionError`, `CodecError` |
+| `src/errors.ts` | Structured error hierarchy for HTTP, auth, framing, session, and binary codec failures | `XynthexError`, `ApiError`, `AuthError`, `ProtocolError`, `SessionError`, `CodecError` |
+| `src/auth.ts` | Native `fetch` account & API key client (`/auth/*`) and `bootstrapGuest` helper | `AuthClient`, `AuthClientOptions`, `bootstrapGuest`, `BootstrapGuestOptions`, `GuestSession`, `redactCreatedApiKey`, `redactGatewayToken` |
 | `src/rest.ts` | Native `fetch` REST client for `/auth/config` and all `/api/v1/*` endpoints | `RestClient`, `RestClientOptions`, `DEFAULT_REST_BASE_URL` |
 | `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, handshake, and async iterator | `WsClient`, `WsClientOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES` |
 | `src/fix.ts` | FIX 4.4 tag-value encoder, streaming checksum decoder, and TLS session client | `FixClient`, `FixClientOptions`, `encodeFixMessage`, `decodeFixMessage`, `parseFixMessage`, `FixFrameBuffer` |
@@ -123,7 +129,85 @@ import { SbeOeClient, SbeMdClient, encodeSofhFrame } from "@quantstratum/xynthex
 
 ## Quick Start
 
-Export your unified Xynthex API key before running the examples below:
+### 0. Zero-Browser Guest Bootstrap & Account Management (`AuthClient` / `bootstrapGuest`)
+
+You can start trading against `https://xynthex.quantstratum.com` without opening a browser by bootstrapping a temporary 24-hour guest account:
+
+```ts
+import { AuthClient, bootstrapGuest } from "@quantstratum/xynthex";
+
+// 1. Create a guest account, deposit 10,000 USDC (10^10 quanta), and mint an API key
+const session = await bootstrapGuest({
+  baseUrl: "https://xynthex.quantstratum.com",
+  role: "retail",
+  cancelOnDisconnect: true,
+  cash: 10_000_000_000n,
+  label: "quickstart-bot",
+  scopes: ["trade", "account"],
+});
+
+console.log("guest account:", session.user.accountId, session.user.senderCompId);
+console.log("key capped:", session.apiKey.capped);
+
+// 2. Trade immediately with the pre-wired RestClient
+const account = await session.rest.account();
+console.log("cash balance (quanta):", account.collateral.cash);
+
+// 3. Manage the account with an account-scoped API key
+const authed = new AuthClient({
+  baseUrl: "https://xynthex.quantstratum.com",
+  apiKey: session.apiKey.token,
+});
+const { keys } = await authed.listApiKeys();
+console.log("active keys:", keys.length);
+
+// 4. Clean up when done (WARNING: logging out a guest deletes the guest account and revokes its keys)
+await session.auth.logout();
+```
+
+#### Google Sign-In Flow
+
+Google OIDC sign-in (`/auth/google/login` and `/auth/google/callback`) is browser-only by design and is not automated in the client. To use a persistent Google account from Node.js:
+
+1. Sign in with Google at **[https://xynthex.quantstratum.com](https://xynthex.quantstratum.com)**.
+2. Open **API Keys** and create a key with the `account` scope (plus `trade` if you also want to place orders with the same key).
+3. Pass that key to `AuthClient` and trading clients:
+
+```ts
+import { AuthClient } from "@quantstratum/xynthex";
+
+const auth = new AuthClient({
+  baseUrl: "https://xynthex.quantstratum.com",
+  apiKey: process.env["XYNTHEX_ACCOUNT_KEY"] ?? "",
+});
+
+const me = await auth.me();
+await auth.deposit({ cash: 5_000_000_000n });
+console.log("signed in as:", me.email, "account:", me.accountId);
+```
+
+## Web-to-Client Action Mapping
+
+Every account and trading action available in the Xynthex web terminal maps directly to a client method:
+
+| Web Terminal Action | Route / Transport | Client Method |
+|---|---|---|
+| Continue with temporary account | `POST /auth/guest` | `AuthClient.createGuest()` / `bootstrapGuest()` |
+| Log out (deletes guest account & revokes keys) | `POST /auth/logout` | `AuthClient.logout()` |
+| Profile & Funds: view account | `GET /auth/me` | `AuthClient.me()` |
+| Profile & Funds: change role / cancel on disconnect | `PATCH /auth/account` | `AuthClient.updateAccount()` |
+| Deposit test funds (cash / XYZ quanta) | `POST /auth/deposit` | `AuthClient.deposit()` |
+| API Keys: list keys | `GET /auth/api-keys` | `AuthClient.listApiKeys()` |
+| API Keys: create key | `POST /auth/api-keys` | `AuthClient.createApiKey()` |
+| API Keys: revoke key | `DELETE /auth/api-keys/{id}` | `AuthClient.revokeApiKey(id, allowSelf?)` |
+| Mint 15-minute web gateway token | `POST /auth/gateway-token` | `AuthClient.gatewayToken()` |
+| Discovery & health | `GET /auth/config`, `GET /auth/health` | `AuthClient.config()`, `AuthClient.health()` |
+| Place / replace / cancel / mass-cancel orders | REST `/api/v1/orders`, WS, FIX, SBE-OE | `RestClient.placeOrder()`, `WsClient.newOrder()`, `FixClient.newOrderSingle()`, `SbeOeClient.newOrder()` |
+| Conditional triggers (TP/SL, OCO) | REST `/api/v1/triggers`, WS, SBE-OE | `RestClient.placeTrigger()`, `WsClient.placeTrigger()`, `SbeOeClient.placeTrigger()` |
+| Balances, positions, fills, equity | REST `/api/v1/account`, `/positions`, `/fills`, `/equity` | `RestClient.account()`, `RestClient.positions()`, `RestClient.fills()`, `RestClient.equity()` |
+| Live order book, trades, marks, candles | REST + WS + SBE-MD | `RestClient.book()`, `WsClient.subscribe()`, `SbeMdClient.subscribe()` |
+
+Export your unified Xynthex API key before running the trading examples below:
 
 ```sh
 export XYNTHEX_TOKEN="xyn_..."
@@ -314,7 +398,8 @@ xynthex-js/
 ├── src/
 │   ├── index.ts          # Public barrel exports (@quantstratum/xynthex)
 │   ├── types.ts          # Exact wire types, enums, and ReasonCode (0..34)
-│   ├── errors.ts         # Typed XynthexError hierarchy
+│   ├── errors.ts         # Typed XynthexError hierarchy (incl. AuthError)
+│   ├── auth.ts           # Native fetch account & API key client (/auth/*) + bootstrapGuest
 │   ├── rest.ts           # Native fetch REST client (/api/v1/* + /auth/config)
 │   ├── ws.ts             # Native WebSocket client (/ws)
 │   ├── fix.ts            # FIX 4.4 encoder, decoder, and TLS client
@@ -325,6 +410,7 @@ xynthex-js/
 │       ├── md.ts         # SBE-MD schema 22617 v4 templates (1..24) & TLS client
 │       └── oe.ts         # SBE-OE schema 22617 v4 templates (100..130) & FIXP TLS client
 ├── tests/
+│   ├── auth.test.ts      # AuthClient, bigint deposit, cookie, redaction, and bootstrapGuest tests
 │   ├── rest.test.ts      # REST client unit and error-handling tests
 │   ├── ws.test.ts        # WebSocket framing, handshake, and order-entry tests
 │   ├── fix.test.ts       # FIX 4.4 wire encoding, checksum, and session tests

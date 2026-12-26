@@ -3,7 +3,7 @@
 /**
  * Target Xynthex server release that this client version is built and verified against.
  */
-export const XYNTHEX_SERVER_VERSION = "1.2.37" as const;
+export const XYNTHEX_SERVER_VERSION = "1.2.60" as const;
 
 /**
  * Unsigned 64-bit integer encoded as a decimal digit string (`^[0-9]+$`).
@@ -310,10 +310,40 @@ export const FixpFlowType = {
 export type FixpFlowTypeValue = (typeof FixpFlowType)[keyof typeof FixpFlowType];
 
 // ---------------------------------------------------------------------------
-// REST API Types (/auth/config & /api/v1/*)
+// Account & Auth API Types (/auth/*)
 // ---------------------------------------------------------------------------
 
-export interface AuthConfig {
+/**
+ * Maximum cash or base deposit per request in quanta (`10^15`).
+ */
+export const MAX_DEPOSIT_QUANTA = 1_000_000_000_000_000n;
+
+/**
+ * Trading role assigned to an account or API key.
+ */
+export type AccountRole = "retail" | "market_maker" | "admin";
+
+/**
+ * Scope controlling which Xynthex APIs an API key may access.
+ */
+export type KeyScope = "trade" | "account";
+
+/**
+ * Account origin type (`google` OIDC or temporary `guest`).
+ */
+export type UserKind = "google" | "guest";
+
+/**
+ * `GET /auth/health` response.
+ */
+export interface HealthAnswer {
+  readonly status: string;
+}
+
+/**
+ * `GET /auth/config` public discovery response (camelCase).
+ */
+export interface PublicConfig {
   readonly apiOrigin: string;
   readonly fixEndpoint: string;
   readonly googleEnabled: boolean;
@@ -321,6 +351,140 @@ export interface AuthConfig {
   readonly sbeMdEndpoint: string;
   readonly sbeOeEndpoint: string;
 }
+
+/**
+ * Backwards-compatible alias for {@link PublicConfig}.
+ */
+export type AuthConfig = PublicConfig;
+
+/**
+ * Public trading gateway endpoints embedded in `CreatedApiKey` (`snake_case` on wire).
+ */
+export interface PublicEndpoints {
+  readonly api_origin: string;
+  readonly fix_endpoint: string;
+  readonly sbe_oe_endpoint: string;
+  readonly sbe_md_endpoint: string;
+}
+
+/**
+ * Signed-in user and trading account view (`camelCase` on wire).
+ */
+export interface UserView {
+  readonly id: string;
+  readonly accountId: number;
+  readonly senderCompId: string;
+  readonly kind: UserKind;
+  readonly email: string | null;
+  readonly displayName: string | null;
+  readonly role: AccountRole;
+  readonly cancelOnDisconnect: boolean;
+  readonly isAdmin: boolean;
+  readonly expiresAt: number | null;
+}
+
+/**
+ * Stored API key metadata (`snake_case` on wire; never contains the secret token).
+ */
+export interface ApiKeyRecord {
+  readonly id: string;
+  readonly user_id: string;
+  readonly label: string;
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly role: AccountRole;
+  readonly scopes?: readonly KeyScope[];
+  readonly expires_at: number;
+  readonly revoked_at: number | null;
+  readonly created_at: number;
+}
+
+/**
+ * `GET /auth/api-keys` response.
+ */
+export interface ApiKeyList {
+  readonly keys: readonly ApiKeyRecord[];
+}
+
+/**
+ * `POST /auth/api-keys` response. Top-level fields are `camelCase`; nested
+ * `key` and `endpoints` are `snake_case`.
+ */
+export interface CreatedApiKey {
+  readonly key: ApiKeyRecord;
+  readonly token: string;
+  readonly senderCompId: string;
+  readonly endpoints: PublicEndpoints;
+  readonly capped: boolean;
+  /** Redacted string representation when returned by `AuthClient.createApiKey()`. */
+  toString(): string;
+}
+
+/**
+ * `POST /auth/gateway-token` response (`camelCase` on wire).
+ */
+export interface GatewayToken {
+  readonly token: string;
+  readonly accountId: number;
+  readonly senderCompId: string;
+  readonly expiresAt: number;
+  /** Redacted string representation when returned by `AuthClient.gatewayToken()`. */
+  toString(): string;
+}
+
+/**
+ * `POST /auth/deposit` response (`camelCase` on wire; `cash` and `base` are exact `bigint` quanta).
+ */
+export interface DepositAccepted {
+  readonly accepted: boolean;
+  readonly accountId: number;
+  readonly cash: bigint;
+  readonly base: bigint;
+}
+
+/**
+ * `POST /auth/logout` response.
+ */
+export interface LoggedOut {
+  readonly ok: boolean;
+}
+
+/**
+ * `DELETE /auth/api-keys/{id}` response.
+ */
+export interface Revoked {
+  readonly revoked: boolean;
+}
+
+/**
+ * Request body for `PATCH /auth/account` (`snake_case` on wire).
+ */
+export interface UpdateAccountBody {
+  readonly role?: AccountRole;
+  readonly cancel_on_disconnect?: boolean;
+}
+
+/**
+ * Request body for `POST /auth/api-keys` (`snake_case` on wire).
+ */
+export interface CreateApiKeyBody {
+  readonly label: string;
+  readonly role?: AccountRole;
+  readonly ttl_days?: number;
+  readonly scopes?: readonly KeyScope[];
+}
+
+/**
+ * Request body for `POST /auth/deposit`. Amounts are exact `bigint` quanta in `0n..=10^15n`.
+ */
+export interface DepositBody {
+  readonly cash?: bigint;
+  readonly base?: bigint;
+}
+
+// ---------------------------------------------------------------------------
+// REST API Types (/auth/config & /api/v1/*)
+// ---------------------------------------------------------------------------
 
 export interface HistoryStatus {
   readonly state: "ok" | "warning" | "failed";
