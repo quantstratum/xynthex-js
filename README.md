@@ -54,7 +54,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 - **Strict TypeScript ESM + Declarations**:
   - Compiled with `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, and strict type-checked ESLint rules, shipping clean ESM modules and `.d.ts` declarations (`@quantstratum/xynthex` and `@quantstratum/xynthex/sbe`).
 - **Unified S1 Reason Codes (`0..34`) & Typed Error Hierarchy**:
-  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `CodecError`).
+  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `CodecError`).
 
 ## Architecture
 
@@ -78,10 +78,10 @@ flowchart LR
 | Module | Role | Key Exports |
 |---|---|---|
 | `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..34`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `RunsAnswer`, `RunRow`, `HistoryStatus`, `ClosedTotals`, `AccountAnswer`, `AccountPreviousRun`, `PositionView`, `PositionsAnswer`, `PositionAnswer`, `EXEC_INST_POST_ONLY`, `EXEC_INST_REDUCE_ONLY`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `SbeCancelReason`, `SbeSide`, `SbeOrdType`, `SbeTif`, `SbeCod`, `SbeScope`, `WsServerFrame` |
-| `src/errors.ts` | Structured error hierarchy for HTTP, auth, framing, session, and binary codec failures | `XynthexError`, `ApiError`, `AuthError`, `ProtocolError`, `SessionError`, `CodecError` |
+| `src/errors.ts` | Structured error hierarchy for HTTP, auth, framing, session, slow-consumer, and binary codec failures | `XynthexError`, `ApiError`, `AuthError`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `CodecError` |
 | `src/auth.ts` | Native `fetch` account & API key client (`/auth/*`) and `bootstrapGuest` helper | `AuthClient`, `AuthClientOptions`, `bootstrapGuest`, `BootstrapGuestOptions`, `GuestSession`, `redactCreatedApiKey`, `redactGatewayToken` |
 | `src/rest.ts` | Native `fetch` REST client for `/auth/config` and all `/api/v1/*` endpoints | `RestClient`, `RestClientOptions`, `DEFAULT_REST_BASE_URL` |
-| `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, handshake, and async iterator | `WsClient`, `WsClientOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES` |
+| `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, bounded unread queue, handshake, and async iterator | `WsClient`, `WsClientOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES`, `DEFAULT_WS_MAX_QUEUE` |
 | `src/trading.ts` | Pure close/TP-SL planners and composite trading actions over REST and WebSocket | `planClosePosition`, `planCloseAll`, `buildTpSlTickets`, `RestTrading`, `WsTrading`, `ClosePositionResult`, `CloseAllResult`, `CancelAllResult`, `TpSlResult`, `ReplaceTriggersResult`, `PlaceAgainGroupResult` |
 | `src/fix.ts` | FIX 4.4 tag-value encoder, streaming checksum decoder, and TLS session client | `FixClient`, `FixClientOptions`, `encodeFixMessage`, `decodeFixMessage`, `parseFixMessage`, `FixFrameBuffer` |
 | `src/sbe/codec.ts` | SOFH (`0xEB50`) and 4-byte LE framing, SBE headers, 128-bit integers, and `Dec128` codecs | `SofhFrameBuffer`, `LenPrefixFrameBuffer`, `encodeSofhFrame`, `readDec128`, `writeTicks128`, `SBE_APP_SCHEMA_ID`, `FIXP_SCHEMA_ID` |
@@ -127,7 +127,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.8.1
+npm install github:quantstratum/xynthex-js#v0.8.2
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -335,12 +335,15 @@ console.log({
 
 ### 2. WebSocket (Market Data + Order Entry)
 
+`WsClient` buffers incoming server frames in an unread queue bounded by `maxQueueSize` (default `4096`, exported as `DEFAULT_WS_MAX_QUEUE`). If the application reads more slowly than messages arrive and the queue reaches `maxQueueSize`, the client clears the unread queue to bound memory, closes the WebSocket connection, and fails the next read (`ws.messages()`) as well as every later send (`send()`, `newOrder()`, and all other command methods) with `SlowConsumerError` (a subclass of `SessionError`). Consume `ws.messages()` continuously while subscribed to high-volume market data streams such as `all`.
+
 ```ts
 import { WsClient } from "@quantstratum/xynthex";
 
 const ws = new WsClient({
   url: "wss://xynthex.quantstratum.com/ws",
   token: process.env["XYNTHEX_TOKEN"] ?? "",
+  maxQueueSize: 4096,
 });
 
 const welcome = await ws.connect();

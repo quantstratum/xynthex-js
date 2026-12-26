@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { ProtocolError, SessionError } from "./errors.js";
+import { ProtocolError, SessionError, SlowConsumerError } from "./errors.js";
 import type {
   BigIntInput,
   WsCancelBy,
@@ -21,6 +21,7 @@ import type {
 export const DEFAULT_WS_URL = "wss://xynthex.quantstratum.com/ws";
 export const MAX_WS_CLIENT_FRAME_BYTES = 65_536;
 export const WS_PROTOCOL_VERSION = 1;
+export const DEFAULT_WS_MAX_QUEUE = 4096;
 
 export interface WsClientOptions {
   /** WebSocket endpoint (default: `wss://xynthex.quantstratum.com/ws`). */
@@ -31,6 +32,8 @@ export interface WsClientOptions {
   readonly protocol?: number;
   /** Handshake timeout waiting for `welcome` in milliseconds (default: `5000`). */
   readonly handshakeTimeoutMs?: number;
+  /** Maximum number of unread incoming server frames buffered before closing as a slow consumer (default: `4096`). */
+  readonly maxQueueSize?: number;
   /** Optional custom WebSocket constructor (defaults to Node 26 native `globalThis.WebSocket`). */
   readonly WebSocketImpl?: typeof globalThis.WebSocket;
 }
@@ -143,11 +146,13 @@ export class WsClient {
   private readonly token: string;
   private readonly protocol: number;
   private readonly handshakeTimeoutMs: number;
+  private readonly maxQueueSize: number;
   private readonly WebSocketImpl: typeof globalThis.WebSocket;
 
   private ws: WebSocket | undefined;
   private welcomeFrame: WsWelcomeFrame | undefined;
   private closed = false;
+  private terminalError: Error | undefined;
 
   private readonly messageListeners = new Set<(frame: WsServerFrame) => void>();
   private readonly errorListeners = new Set<(err: Error) => void>();
@@ -161,6 +166,11 @@ export class WsClient {
     this.token = options.token;
     this.protocol = options.protocol ?? WS_PROTOCOL_VERSION;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 5_000;
+    const maxQueueSize = options.maxQueueSize ?? DEFAULT_WS_MAX_QUEUE;
+    if (!Number.isInteger(maxQueueSize) || maxQueueSize < 1) {
+      throw new SessionError(`ws maxQueueSize must be a positive integer, got ${maxQueueSize}`);
+    }
+    this.maxQueueSize = maxQueueSize;
     this.WebSocketImpl = options.WebSocketImpl ?? globalThis.WebSocket;
   }
 
@@ -182,6 +192,8 @@ export class WsClient {
       throw new SessionError("ws client is already connected or connecting");
     }
     this.closed = false;
+    this.terminalError = undefined;
+    this.queue.length = 0;
 
     return new Promise<WsWelcomeFrame>((resolve, reject) => {
       const ws = new this.WebSocketImpl(this.url);
@@ -280,7 +292,11 @@ export class WsClient {
         while (this.waiters.length > 0) {
           const waiter = this.waiters.shift();
           if (waiter !== undefined) {
-            waiter.resolve({ value: undefined, done: true });
+            if (this.terminalError !== undefined) {
+              waiter.reject(this.terminalError);
+            } else {
+              waiter.resolve({ value: undefined, done: true });
+            }
           }
         }
       });
@@ -291,6 +307,9 @@ export class WsClient {
    * Send any typed client frame over the active WebSocket connection.
    */
   public send(frame: WsClientFrame): void {
+    if (this.terminalError !== undefined) {
+      throw this.terminalError;
+    }
     if (this.ws?.readyState !== this.WebSocketImpl.OPEN) {
       throw new SessionError("ws connection is not open");
     }
@@ -483,6 +502,9 @@ export class WsClient {
   public messages(): AsyncIterableIterator<WsServerFrame> {
     const iterator: AsyncIterableIterator<WsServerFrame> = {
       next: (): Promise<IteratorResult<WsServerFrame>> => {
+        if (this.terminalError !== undefined) {
+          return Promise.reject(this.terminalError);
+        }
         const queued = this.queue.shift();
         if (queued !== undefined) {
           return Promise.resolve({ value: queued, done: false });
@@ -520,14 +542,43 @@ export class WsClient {
   }
 
   private dispatchMessage(frame: WsServerFrame): void {
-    for (const listener of this.messageListeners) {
-      listener(frame);
+    if (this.terminalError !== undefined) {
+      return;
     }
     const waiter = this.waiters.shift();
     if (waiter !== undefined) {
+      for (const listener of this.messageListeners) {
+        listener(frame);
+      }
       waiter.resolve({ value: frame, done: false });
-    } else {
-      this.queue.push(frame);
+      return;
+    }
+    if (this.queue.length >= this.maxQueueSize) {
+      this.abortSlowConsumer();
+      return;
+    }
+    for (const listener of this.messageListeners) {
+      listener(frame);
+    }
+    this.queue.push(frame);
+  }
+
+  private abortSlowConsumer(): void {
+    const err = new SlowConsumerError(this.maxQueueSize);
+    this.queue.length = 0;
+    this.terminalError = err;
+    this.closed = true;
+    this.emitError(err);
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters.shift();
+      if (waiter !== undefined) {
+        waiter.reject(err);
+      }
+    }
+    const ws = this.ws;
+    this.ws = undefined;
+    if (ws !== undefined && ws.readyState !== this.WebSocketImpl.CLOSED) {
+      ws.close(1008, "slow consumer");
     }
   }
 

@@ -2,9 +2,11 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_WS_MAX_QUEUE,
   MAX_WS_CLIENT_FRAME_BYTES,
   ProtocolError,
   SessionError,
+  SlowConsumerError,
   WsClient,
   decodeWsFrame,
   encodeWsFrame,
@@ -610,5 +612,134 @@ describe("WsClient & WebSocket frames", () => {
     sock.triggerOpen();
     sock.triggerServerJson({ type: "error", reason: "NotAuthorized" });
     await expect(connectPromise).rejects.toBeInstanceOf(SessionError);
+  });
+
+  it("closes and throws SlowConsumerError on next read and every later send when unread queue overflows", async () => {
+    expect(DEFAULT_WS_MAX_QUEUE).toBe(4096);
+
+    const maxQueueSize = 8;
+    const client = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      maxQueueSize,
+      WebSocketImpl: MockWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+
+    const errors: Error[] = [];
+    client.onError((err) => {
+      errors.push(err);
+    });
+
+    const connectPromise = client.connect();
+    const sock = MockWebSocket.lastInstance;
+    expect(sock).toBeDefined();
+    if (sock === undefined) {
+      return;
+    }
+
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      type: "welcome",
+      feed: 1,
+      protocol: 1,
+      heartbeatMs: 5000,
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await connectPromise;
+    expect(client.isOpen).toBe(true);
+
+    // Burst more messages than maxQueueSize without reading.
+    for (let i = 1; i <= maxQueueSize + 4; i += 1) {
+      sock.triggerServerJson({
+        type: "heartbeat",
+        feedSeq: String(i),
+        releaseT: String(1000 + i),
+      });
+    }
+
+    expect(client.isOpen).toBe(false);
+    expect(sock.readyState).toBe(MockWebSocket.CLOSED);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(SlowConsumerError);
+    expect(errors[0]).toBeInstanceOf(SessionError);
+
+    const iter = client.messages();
+    await expect(iter.next()).rejects.toBeInstanceOf(SlowConsumerError);
+
+    expect(() => {
+      client.newOrder({
+        reqId: 1n,
+        clOrdId: 101n,
+        instrument: 1,
+        side: "buy",
+        qty: 5n,
+        ordType: "limit",
+        price: 10000n,
+        tif: "gtc",
+      });
+    }).toThrow(SlowConsumerError);
+
+    expect(() => {
+      client.closeSession();
+    }).toThrow(SlowConsumerError);
+  });
+
+  it("delivers all messages without closing when reading continuously past maxQueueSize", async () => {
+    const maxQueueSize = 8;
+    const totalMessages = maxQueueSize * 4;
+    const client = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      maxQueueSize,
+      WebSocketImpl: MockWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+
+    const connectPromise = client.connect();
+    const sock = MockWebSocket.lastInstance;
+    expect(sock).toBeDefined();
+    if (sock === undefined) {
+      return;
+    }
+
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      type: "welcome",
+      feed: 1,
+      protocol: 1,
+      heartbeatMs: 5000,
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await connectPromise;
+
+    const iter = client.messages();
+    const first = await iter.next();
+    expect(first.done).toBe(false);
+    if (!first.done) {
+      expect(first.value.type).toBe("welcome");
+    }
+
+    const receivedSeqs: string[] = [];
+    for (let i = 1; i <= totalMessages; i += 1) {
+      const nextPromise = iter.next();
+      sock.triggerServerJson({
+        type: "heartbeat",
+        feedSeq: String(i),
+        releaseT: String(2000 + i),
+      });
+      const result = await nextPromise;
+      expect(result.done).toBe(false);
+      if (!result.done && result.value.type === "heartbeat") {
+        receivedSeqs.push(result.value.feedSeq);
+      }
+    }
+
+    expect(receivedSeqs).toHaveLength(totalMessages);
+    expect(receivedSeqs[0]).toBe("1");
+    expect(receivedSeqs[totalMessages - 1]).toBe(String(totalMessages));
+    expect(client.isOpen).toBe(true);
+
+    await client.close();
   });
 });
