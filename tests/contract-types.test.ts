@@ -460,6 +460,15 @@ describe("v1.2.60 REST contract types", () => {
       },
     } satisfies AccountAnswer;
 
+    const freshGuestAccount = {
+      seq: "0",
+      t: "1800000001000000000",
+      positionCount: 0,
+      collateral: null,
+      liquidation: null,
+      settled: [],
+    } satisfies AccountAnswer;
+
     const positionView = {
       positionId: "1",
       instrument: 1,
@@ -527,6 +536,7 @@ describe("v1.2.60 REST contract types", () => {
     expect(fills.through).toBe("10");
     expect(session.session).toBe(3);
     expect(account.collateral.closed.realised).toBe("1000");
+    expect(freshGuestAccount.collateral).toBeNull();
     expect(positions.greeks[0]?.underlying).toBe("XYZ");
     expect(position.position.positionId).toBe("1");
   });

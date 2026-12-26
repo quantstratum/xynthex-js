@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/%40quantstratum%2Fxynthex)](https://www.npmjs.com/package/@quantstratum/xynthex)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-js)](https://github.com/quantstratum/xynthex-js/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.60-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.60)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.61-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.61)
 [![Node.js](https://img.shields.io/badge/node-26%2B-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/stargazers)
@@ -23,7 +23,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `@quantstratum/xynthex` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
-| `0.7.x` | `1.2.60` | `1.2.60` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
+| `0.7.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.5.x` | `1.2.20` | `1.2.20` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.4.x` | `1.2.12` | `1.2.12` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -122,7 +122,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.7.1
+npm install github:quantstratum/xynthex-js#v0.7.2
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -138,6 +138,7 @@ import { SbeOeClient, SbeMdClient, encodeSofhFrame } from "@quantstratum/xynthex
 You can start trading against `https://xynthex.quantstratum.com` without opening a browser by bootstrapping a temporary 24-hour guest account:
 
 ```ts
+import { setTimeout as delay } from "node:timers/promises";
 import { AuthClient, bootstrapGuest } from "@quantstratum/xynthex";
 
 // 1. Create a guest account, deposit 10,000 USDC (10^10 quanta), and mint an API key
@@ -150,23 +151,29 @@ const session = await bootstrapGuest({
   scopes: ["trade", "account"],
 });
 
-console.log("guest account:", session.user.accountId, session.user.senderCompId);
-console.log("key capped:", session.apiKey.capped);
+try {
+  console.log("guest account:", session.user.accountId, session.user.senderCompId);
+  console.log("key capped:", session.apiKey.capped);
 
-// 2. Trade immediately with the pre-wired RestClient
-const account = await session.rest.account();
-console.log("cash balance (quanta):", account.collateral?.cash);
+  // 2. Poll the pre-wired RestClient until the first collateral view is published
+  let account = await session.rest.account();
+  for (let attempt = 0; attempt < 10 && account.collateral === null; attempt += 1) {
+    await delay(500);
+    account = await session.rest.account();
+  }
+  console.log("cash balance (quanta):", account.collateral?.cash ?? "pending");
 
-// 3. Manage the account with an account-scoped API key
-const authed = new AuthClient({
-  baseUrl: "https://xynthex.quantstratum.com",
-  apiKey: session.apiKey.token,
-});
-const { keys } = await authed.listApiKeys();
-console.log("active keys:", keys.length);
-
-// 4. Clean up when done (WARNING: logging out a guest deletes the guest account and revokes its keys)
-await session.auth.logout();
+  // 3. Manage the account with an account-scoped API key
+  const authed = new AuthClient({
+    baseUrl: "https://xynthex.quantstratum.com",
+    apiKey: session.apiKey.token,
+  });
+  const { keys } = await authed.listApiKeys();
+  console.log("active keys:", keys.length);
+} finally {
+  // 4. Always clean up (WARNING: logging out a guest deletes the guest account and revokes its keys)
+  await session.auth.logout();
+}
 ```
 
 #### Google Sign-In Flow
@@ -298,6 +305,8 @@ await ws.close();
 
 ### 3. FIX 4.4 Order Entry
 
+Keeping a FIX session alive is the application's responsibility: `FixClient` does not run a background heartbeat timer. Call `fix.heartbeat()` at least once every `HeartBtInt` seconds (default `30` s, confirmed in `logon.heartBtInt`), and reply to any incoming `testRequest` message with `fix.heartbeat(msg.testReqId)`.
+
 ```ts
 import { FixClient } from "@quantstratum/xynthex";
 
@@ -312,25 +321,36 @@ await fix.connect();
 const logon = await fix.logon({ heartBtInt: 30, cancelOnDisconnect: true });
 console.log("fix logon accepted, cashDecimals =", logon.cashDecimals);
 
-fix.newOrderSingle({
-  clOrdId: 1001n,
-  symbol: "XYZ-USDC",
-  side: "1",
-  orderQty: 10n,
-  ordType: "2",
-  price: "100.00",
-  timeInForce: "1",
-});
+const heartBtMs = (logon.heartBtInt ?? 30) * 1_000;
+const heartbeatTimer = setInterval(() => {
+  fix.heartbeat();
+}, heartBtMs);
 
-for await (const msg of fix.messages()) {
-  if (msg.kind === "executionReport") {
-    console.log("execReport", msg.orderId, msg.execType, msg.ordStatus);
-    break;
+try {
+  fix.newOrderSingle({
+    clOrdId: 1001n,
+    symbol: "XYZ-USDC",
+    side: "1",
+    orderQty: 10n,
+    ordType: "2",
+    price: "100.00",
+    timeInForce: "1",
+  });
+
+  for await (const msg of fix.messages()) {
+    if (msg.kind === "testRequest") {
+      fix.heartbeat(msg.testReqId);
+    } else if (msg.kind === "executionReport") {
+      console.log("execReport", msg.orderId, msg.execType, msg.ordStatus);
+      break;
+    }
   }
-}
 
-fix.logout("normal shutdown");
-fix.close();
+  fix.logout("normal shutdown");
+} finally {
+  clearInterval(heartbeatTimer);
+  fix.close();
+}
 ```
 
 ### 4. SBE Market Data
@@ -361,6 +381,8 @@ md.close();
 
 ### 5. SBE Order Entry (FIXP + SOFH)
 
+Keeping an SBE Order Entry session alive is the application's responsibility: `SbeOeClient` does not run a background keepalive timer. Call `oe.sendHeartbeat()` at least once every `session.keepaliveInterval` milliseconds (default `5000` ms, configured via `keepaliveIntervalMs` and confirmed in `EstablishmentAck`). Depending on the negotiated `clientFlow`, `sendHeartbeat()` sends a FIXP `Sequence` (`Idempotent`) or `UnsequencedHeartbeat` (`Unsequenced`) frame.
+
 ```ts
 import { SbeOeClient, SbeCod, SbeSide, SbeOrdType, SbeTif } from "@quantstratum/xynthex";
 
@@ -370,29 +392,42 @@ const oe = new SbeOeClient({
   account: 42,
   secret: process.env["XYNTHEX_TOKEN"] ?? "",
   cod: SbeCod.On,
+  keepaliveIntervalMs: 5_000,
 });
 
 const session = await oe.connect();
 console.log("fixp established, nextSeqNo =", session.nextSeqNo);
 
-oe.newOrder({
-  clOrdId: 1001n,
-  instrument: 1,
-  side: SbeSide.Buy,
-  qty: 10n,
-  ordType: SbeOrdType.Limit,
-  price: 10000n,
-  tif: SbeTif.Gtc,
-});
+const keepaliveTimer = setInterval(
+  () => {
+    oe.sendHeartbeat();
+  },
+  Math.max(1_000, Math.floor(session.keepaliveInterval / 2)),
+);
 
-for await (const ev of oe.events()) {
-  if (ev.layer === "app" && ev.message.kind === "orderAccepted") {
-    console.log("accepted orderId =", ev.message.orderId);
-    break;
+try {
+  oe.newOrder({
+    clOrdId: 1001n,
+    instrument: 1,
+    side: SbeSide.Buy,
+    qty: 10n,
+    ordType: SbeOrdType.Limit,
+    price: 10000n,
+    tif: SbeTif.Gtc,
+  });
+
+  for await (const ev of oe.events()) {
+    if (ev.layer === "app" && ev.message.kind === "orderAccepted") {
+      console.log("accepted orderId =", ev.message.orderId);
+      break;
+    }
   }
-}
 
-oe.terminate();
+  oe.terminate();
+} finally {
+  clearInterval(keepaliveTimer);
+  oe.close();
+}
 ```
 
 ## Repository Layout
