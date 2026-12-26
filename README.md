@@ -122,7 +122,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.7.2
+npm install github:quantstratum/xynthex-js#v0.7.3
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -274,33 +274,56 @@ const ws = new WsClient({
 const welcome = await ws.connect();
 console.log("connected to feed", welcome.feed, "account", welcome.account);
 
-ws.subscribe(1, "instruments", [1]);
-ws.openSession(2, "on");
+let orderSent = false;
+let answered = false;
+const deadline = setTimeout(() => {
+  void ws.close();
+}, 15_000);
 
-ws.newOrder({
-  reqId: 1n,
-  clOrdId: 1001n,
-  instrument: 1,
-  side: "buy",
-  qty: 10n,
-  ordType: "limit",
-  price: 10000n,
-  tif: "gtc",
-});
+try {
+  ws.subscribe(1, "instruments", [1]);
+  ws.openSession(2, "on");
 
-for await (const msg of ws.messages()) {
-  if (msg.type === "orderAccepted") {
-    console.log("accepted orderId", msg.orderId);
-    break;
+  // Wait for sessionInfo before sending orders, handle edgeReject/error,
+  // and bound the wait with a timeout so the loop never hangs.
+  for await (const msg of ws.messages()) {
+    if (msg.type === "sessionInfo" && !orderSent) {
+      orderSent = true;
+      ws.newOrder({
+        reqId: 1n,
+        clOrdId: 1001n,
+        instrument: 1,
+        side: "buy",
+        qty: 10n,
+        ordType: "limit",
+        price: 10000n,
+        tif: "gtc",
+      });
+    } else if (msg.type === "orderAccepted") {
+      answered = true;
+      console.log("accepted orderId", msg.orderId);
+      break;
+    } else if (msg.type === "orderRejected") {
+      throw new Error(`order rejected: ${msg.reason}${msg.text ? ` (${msg.text})` : ""}`);
+    } else if (msg.type === "edgeReject") {
+      throw new Error(`edge reject: ${msg.reason}${msg.text ? ` (${msg.text})` : ""}`);
+    } else if (msg.type === "error") {
+      throw new Error(`ws error: ${msg.reason}`);
+    } else if (msg.type === "sessionClosed") {
+      throw new Error(`session closed: ${msg.reason}`);
+    }
   }
-  if (msg.type === "orderRejected") {
-    console.error("rejected", msg.reason);
-    break;
+  if (!orderSent) {
+    throw new Error("timed out waiting for sessionInfo");
   }
+  if (!answered) {
+    throw new Error("timed out waiting for order response");
+  }
+} finally {
+  clearTimeout(deadline);
+  ws.closeSession();
+  await ws.close();
 }
-
-ws.closeSession();
-await ws.close();
 ```
 
 ### 3. FIX 4.4 Order Entry
