@@ -486,30 +486,81 @@ export interface DepositBody {
 // REST API Types (/auth/config & /api/v1/*)
 // ---------------------------------------------------------------------------
 
+export type RunPhase = "starting" | "live" | "sealing" | "ended";
+
+export type VerificationStatus = "verifying" | "verified" | "mismatch" | "unverifiable";
+
+export type WaitingFor = "verification";
+
+export type FeeBasis = "notional" | "underlyingCapped" | "premium";
+
+export interface EconomicsFee {
+  readonly makerBps: DecimalString;
+  readonly takerBps: DecimalString;
+  readonly basis: FeeBasis;
+  readonly cap?: DecimalString;
+}
+
+export interface EconomicsFees {
+  readonly linear: EconomicsFee;
+  readonly option: EconomicsFee;
+}
+
+export interface EconomicsPm {
+  readonly imPriceMoves: readonly DecimalString[];
+  readonly mmPriceMoves: readonly DecimalString[];
+  readonly volMoves: readonly DecimalString[];
+  readonly shortOptionFloorIm: DecimalString;
+  readonly shortOptionFloorMm: DecimalString;
+  readonly linearSpreadFloorIm: DecimalString;
+  readonly linearSpreadFloorMm: DecimalString;
+}
+
+export interface EconomicsMargin {
+  readonly rule: string;
+  readonly imRate: DecimalString;
+  readonly mmRate: DecimalString;
+  readonly optIm: DecimalString;
+  readonly optFloor: DecimalString;
+  readonly pm?: EconomicsPm;
+}
+
+export interface Economics {
+  readonly fees: EconomicsFees;
+  readonly margin: EconomicsMargin;
+}
+
+export interface PreviousRunStatus {
+  readonly runId: string;
+  readonly verification: VerificationStatus;
+  readonly outputHash?: string;
+  readonly reason?: string;
+}
+
 export interface HistoryStatus {
   readonly state: "ok" | "warning" | "failed";
   readonly written: U64String;
   readonly dropped: U64String;
   readonly skipped: U64String;
   readonly restartStreak: U64String;
+  readonly accountDropped: U64String;
   readonly failed: string | null;
-  readonly accountDropped?: U64String;
 }
 
 export interface StatusAnswer {
   readonly runId: string;
-  readonly phase: string;
+  readonly phase: RunPhase;
   readonly sealed: boolean;
   readonly k?: DecimalString;
   readonly t?: U64String;
   readonly startT?: U64String;
   readonly endT?: U64String;
-  readonly startWall?: string;
-  readonly endWall?: string;
-  readonly previous?: string;
+  readonly startWall?: U64String;
+  readonly endWall?: U64String;
+  readonly previous?: PreviousRunStatus;
   readonly verifyMismatch?: number;
   readonly verifyUnverifiable?: number;
-  readonly waitingFor?: string;
+  readonly waitingFor?: WaitingFor;
   readonly waitingOn?: string;
   readonly history?: HistoryStatus;
 }
@@ -537,27 +588,47 @@ export interface RunsAnswer {
 
 export interface RunAnswer {
   readonly runId: string;
-  readonly phase: string;
+  readonly phase: RunPhase;
   readonly sealed: boolean;
   readonly k?: DecimalString;
   readonly t?: U64String;
   readonly startT?: U64String;
   readonly endT?: U64String;
-  readonly startWall?: string;
-  readonly endWall?: string;
-  readonly previous?: string;
+  readonly startWall?: U64String;
+  readonly endWall?: U64String;
+  readonly previous?: PreviousRunStatus;
   readonly verifyMismatch?: number;
   readonly verifyUnverifiable?: number;
-  readonly waitingFor?: string;
+  readonly waitingFor?: WaitingFor;
   readonly waitingOn?: string;
   readonly cashDecimals: number;
   readonly xyzQuantum: DecimalString;
-  readonly economics?: Record<string, unknown>;
+  readonly economics?: Economics;
   readonly lagNs: U64String;
   readonly lateCount: U64String;
   readonly feedSeq: U64String;
   readonly releaseT: U64String;
 }
+
+export type InstrumentKind = "Spot" | "Future" | "Perpetual" | "Option";
+
+export type PutCall = "None" | "Call" | "Put";
+
+export type InstrumentStatus = "Active" | "Halted" | "Settling" | "Expired";
+
+export type BookSide = "bid" | "ask";
+
+export type Timeframe = "1s" | "5s" | "15s" | "1m" | "5m" | "15m" | "1h" | "4h" | "1d";
+
+export type GapReason =
+  | "overflow"
+  | "crash"
+  | "shutdown"
+  | "resubscribe"
+  | "relisted"
+  | "retained"
+  | "restart"
+  | "skipped";
 
 export interface InstrumentDefinition {
   readonly type: "instrumentDefinition";
@@ -567,7 +638,7 @@ export interface InstrumentDefinition {
   readonly eventT: U64String;
   readonly instrument: number;
   readonly symbol: string;
-  readonly kind: string;
+  readonly kind: InstrumentKind;
   readonly underlying: string;
   readonly quote: string;
   readonly settlement: string;
@@ -581,22 +652,29 @@ export interface InstrumentDefinition {
   readonly listingTime: U64String;
   readonly settlementWindow?: U64String;
   readonly strike: DecimalString;
-  readonly putCall: string;
-  readonly status: string;
+  readonly putCall: PutCall;
+  readonly status: InstrumentStatus;
 }
 
 export interface PastInstrument {
-  readonly instrument: number;
   readonly symbol: string;
-  readonly kind: string;
-  readonly expiry?: U64String;
-  readonly strike?: DecimalString;
-  readonly putCall?: string;
-  readonly status?: string;
+  readonly kind: InstrumentKind;
+  readonly underlying: string;
+  readonly quote: string;
+  readonly settlement: string;
+  readonly expiry: U64String;
+  readonly strike: DecimalString;
+  readonly putCall: PutCall;
+  readonly tick: DecimalString;
+  readonly lot: DecimalString;
+  readonly contractSize: DecimalString;
+  readonly status: InstrumentStatus | null;
+  readonly statusT: U64String | null;
+  readonly lastInstrument: number;
 }
 
 export interface InstrumentsAnswer {
-  readonly runId?: string;
+  readonly runId: string;
   readonly defSeq: U64String;
   readonly instruments: readonly InstrumentDefinition[];
   readonly past?: readonly PastInstrument[];
@@ -629,21 +707,16 @@ export interface RefIndex {
 }
 
 export interface RefSnapshot {
-  readonly type?: "refSnapshot";
+  readonly type: "refSnapshot";
   readonly feedSeq: U64String;
   readonly releaseT: U64String;
   readonly refSeq: U64String;
-  readonly index?: RefIndex | null;
+  readonly index: RefIndex | null;
   readonly forwards: readonly ForwardPoint[];
   readonly fixings: readonly FixingPoint[];
 }
 
 export interface SettlementPrice {
-  readonly type?: "settlement";
-  readonly feedSeq?: U64String;
-  readonly releaseT?: U64String;
-  readonly refSeq?: U64String;
-  readonly eventT?: U64String;
   readonly expiry: U64String;
   readonly price: DecimalString;
 }
@@ -656,14 +729,11 @@ export interface ReferenceAnswer {
 }
 
 export interface Mark {
-  readonly type?: "mark";
-  readonly feedSeq: U64String;
-  readonly releaseT: U64String;
   readonly instrument: number;
   readonly instSeq: U64String;
-  readonly eventT: U64String;
   readonly value: DecimalString;
-  readonly openInterest?: U64String | null;
+  readonly openInterest: U64String | null;
+  readonly status: InstrumentStatus;
 }
 
 export interface MarksAnswer {
@@ -673,12 +743,7 @@ export interface MarksAnswer {
 }
 
 export interface Funding {
-  readonly type?: "fundingRate";
-  readonly feedSeq: U64String;
-  readonly releaseT: U64String;
-  readonly instrument: number;
-  readonly instSeq: U64String;
-  readonly eventT: U64String;
+  readonly t: U64String;
   readonly rate: DecimalString;
   readonly premium: DecimalString;
   readonly interest: DecimalString;
@@ -687,10 +752,9 @@ export interface Funding {
 
 export interface PredictedFunding {
   readonly rate: DecimalString;
-  readonly premium?: DecimalString;
-  readonly interest?: DecimalString;
-  readonly mark?: DecimalString;
-  readonly nextT?: U64String;
+  readonly premium: DecimalString;
+  readonly interest: DecimalString;
+  readonly nextFundingT: U64String;
 }
 
 export interface FundingAnswer {
@@ -702,22 +766,20 @@ export interface FundingAnswer {
 }
 
 export interface BookLevel {
-  readonly side?: "bid" | "ask";
+  readonly side: BookSide;
   readonly price: U128String;
   readonly qty: U64String;
 }
 
 export interface BookSnapshot {
-  readonly type?: "bookSnapshot";
+  readonly type: "bookSnapshot";
   readonly feedSeq: U64String;
   readonly releaseT: U64String;
   readonly instrument: number;
   readonly instSeq: U64String;
-  readonly part?: number;
-  readonly lastPart?: boolean;
-  readonly bids?: readonly BookLevel[];
-  readonly asks?: readonly BookLevel[];
-  readonly levels?: readonly BookLevel[];
+  readonly part: number;
+  readonly lastPart: boolean;
+  readonly levels: readonly BookLevel[];
 }
 
 export interface BookAnswer {
@@ -727,16 +789,10 @@ export interface BookAnswer {
 }
 
 export interface Trade {
-  readonly type?: "trade";
-  readonly feedSeq: U64String;
-  readonly releaseT: U64String;
-  readonly instrument: number;
-  readonly instSeq: U64String;
-  readonly eventT: U64String;
   readonly tradeId: U64String;
   readonly price: U128String;
   readonly qty: U64String;
-  readonly takerSide: "buy" | "sell";
+  readonly takerSide: BookSide;
 }
 
 export interface TradesAnswer {
@@ -748,24 +804,26 @@ export interface TradesAnswer {
 
 export interface Bar {
   readonly t: U64String;
-  readonly o: U128String;
-  readonly h: U128String;
-  readonly l: U128String;
-  readonly c: U128String;
-  readonly v: U64String;
-  readonly pq?: U128String;
-  readonly n?: U64String;
+  readonly open: U128String;
+  readonly high: U128String;
+  readonly low: U128String;
+  readonly close: U128String;
+  readonly volume: U64String;
+  readonly pq: U128String;
+  readonly trades: number;
 }
 
 export interface Gap {
   readonly from: U64String;
   readonly to: U64String;
+  readonly reason: GapReason;
+  readonly releases: U64String;
 }
 
 export interface CandlesAnswer {
-  readonly instrument: number;
+  readonly instrument: number | null;
   readonly symbol?: string;
-  readonly tf: string;
+  readonly tf: Timeframe;
   readonly bars: readonly Bar[];
   readonly older: boolean;
   readonly instSeq: U64String;
@@ -775,7 +833,7 @@ export interface CandlesAnswer {
   readonly totalPq: U128String;
   readonly viewSeq?: U64String;
   readonly complete?: boolean;
-  readonly dropped?: boolean;
+  readonly dropped?: U64String;
   readonly runId?: string;
   readonly runStart?: U64String;
   readonly gaps: readonly Gap[];
@@ -786,15 +844,14 @@ export interface CandlesAnswer {
 
 export interface IndexBar {
   readonly t: U64String;
-  readonly o: DecimalString;
-  readonly h: DecimalString;
-  readonly l: DecimalString;
-  readonly c: DecimalString;
-  readonly n?: U64String;
+  readonly open: DecimalString;
+  readonly high: DecimalString;
+  readonly low: DecimalString;
+  readonly close: DecimalString;
 }
 
 export interface IndexAnswer {
-  readonly tf: string;
+  readonly tf: Timeframe;
   readonly bars: readonly IndexBar[];
   readonly older: boolean;
   readonly gaps: readonly Gap[];
@@ -803,6 +860,7 @@ export interface IndexAnswer {
 export interface TriggerRow {
   readonly triggerId: U64String;
   readonly clOrdId: U64String;
+  readonly session: number;
   readonly instrument: number;
   readonly side: "buy" | "sell";
   readonly qty: U64String;
@@ -823,8 +881,6 @@ export interface TriggersAnswer {
 export interface EquityPoint {
   readonly t: U64String;
   readonly equity: I128String;
-  readonly cash?: I128String;
-  readonly margin?: I128String;
 }
 
 export interface EquityAnswer {
@@ -921,6 +977,8 @@ export interface OrderView {
 export interface OrderAnswer {
   readonly outcome: "accepted" | "rejected" | "pending";
   readonly reason?: string;
+  readonly param?: string;
+  readonly detail?: string;
   readonly orderId?: U64String;
   readonly clOrdId?: U64String;
   readonly triggerId?: U64String;
@@ -933,6 +991,8 @@ export interface OrderAnswer {
 export interface MassCancelAnswer {
   readonly outcome: "accepted" | "rejected" | "pending";
   readonly reason?: string;
+  readonly param?: string;
+  readonly detail?: string;
   readonly orders?: number;
   readonly triggersCancelled?: number;
   readonly reports: readonly Record<string, unknown>[];
@@ -1222,23 +1282,36 @@ export type WsClientFrame =
   | WsCancelTriggerFrame
   | WsMassCancelFrame;
 
+export interface PositionMargin {
+  readonly instrument: number;
+  readonly im: I128String;
+  readonly mm: I128String;
+}
+
+export interface WsAccountPosition {
+  readonly instrument: number;
+  readonly lots: SignedLotsString;
+}
+
 export interface WsWelcomeFrame {
   readonly type: "welcome";
-  readonly feed: number;
   readonly protocol: number;
+  readonly feed: number;
   readonly heartbeatMs: number;
-  readonly snapshotPartLevels?: number;
+  readonly account: number | null;
+  readonly runId: string;
   readonly cashDecimals: number;
   readonly xyzQuantum: DecimalString;
-  readonly account?: number;
+  readonly startT?: U64String;
+  readonly endT?: U64String;
+  readonly economics?: Economics;
 }
 
 export interface WsErrorFrame {
   readonly type: "error";
-  readonly id?: number;
   readonly reason: string;
+  readonly id?: number;
   readonly instrument?: number;
-  readonly text?: string;
 }
 
 export interface WsSubscribedFrame {
@@ -1259,7 +1332,7 @@ export interface WsInstrumentStatusFrame {
   readonly defSeq: U64String;
   readonly eventT: U64String;
   readonly instrument: number;
-  readonly status: string;
+  readonly status: InstrumentStatus;
 }
 
 export interface WsBookSnapshotFrame {
@@ -1279,21 +1352,45 @@ export interface WsBookDeltaFrame {
   readonly releaseT: U64String;
   readonly instrument: number;
   readonly instSeq: U64String;
-  readonly part: number;
-  readonly lastPart: boolean;
   readonly levels: readonly BookLevel[];
 }
 
-export interface WsTradeFrame extends Trade {
+export interface WsTradeFrame {
   readonly type: "trade";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly instrument: number;
+  readonly instSeq: U64String;
+  readonly eventT: U64String;
+  readonly tradeId: U64String;
+  readonly price: U128String;
+  readonly qty: U64String;
+  readonly takerSide: BookSide;
 }
 
-export interface WsMarkFrame extends Mark {
+export interface WsMarkFrame {
   readonly type: "mark";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly instrument: number;
+  readonly instSeq: U64String;
+  readonly eventT: U64String;
+  readonly value: DecimalString;
+  readonly openInterest?: U64String;
+  readonly predictedFunding?: PredictedFunding;
 }
 
-export interface WsFundingRateFrame extends Funding {
+export interface WsFundingRateFrame {
   readonly type: "fundingRate";
+  readonly feedSeq: U64String;
+  readonly releaseT: U64String;
+  readonly instrument: number;
+  readonly instSeq: U64String;
+  readonly eventT: U64String;
+  readonly rate: DecimalString;
+  readonly premium: DecimalString;
+  readonly interest: DecimalString;
+  readonly mark: DecimalString;
 }
 
 export interface WsIndexValueFrame {
@@ -1359,6 +1456,15 @@ export interface WsRunStatusFrame {
   readonly lagNs: U64String;
   readonly lateCount: U64String;
   readonly sealed: boolean;
+  readonly phase?: RunPhase;
+  readonly t?: U64String;
+  readonly startT?: U64String;
+  readonly endT?: U64String;
+  readonly startWall?: U64String;
+  readonly endWall?: U64String;
+  readonly previous?: PreviousRunStatus;
+  readonly verifyMismatch?: number;
+  readonly verifyUnverifiable?: number;
 }
 
 export interface WsRunEndedFrame {
@@ -1368,7 +1474,6 @@ export interface WsRunEndedFrame {
 
 export interface WsSessionInfoFrame {
   readonly type: "sessionInfo";
-  readonly id?: number;
   readonly session: number;
   readonly account: number;
   readonly cod: WsCod;
@@ -1398,18 +1503,18 @@ export interface WsOrderHeader extends WsReportHeader {
 
 export interface WsOrderAcceptedFrame extends WsOrderHeader {
   readonly type: "orderAccepted";
-  readonly reqId?: U64String;
-  readonly reqSession?: number;
+  readonly reqRef: U64String;
+  readonly reqSession: number;
   readonly limit: U128String;
 }
 
 export interface WsOrderRejectedFrame extends WsOrderHeader {
   readonly type: "orderRejected";
-  readonly reqId?: U64String;
-  readonly reqSession?: number;
+  readonly reqRef: U64String;
+  readonly reqSession: number;
   readonly reason: string;
-  readonly subCode?: number;
-  readonly text?: string;
+  readonly subCode: number;
+  readonly text: string;
 }
 
 export interface WsFillFrame extends WsOrderHeader {
@@ -1418,45 +1523,46 @@ export interface WsFillFrame extends WsOrderHeader {
   readonly liquidity: "maker" | "taker";
   readonly price: U128String;
   readonly qty: U64String;
-  readonly fee: I128String;
+  readonly fee?: I128String;
 }
 
 export interface WsOrderDoneFrame extends WsOrderHeader {
   readonly type: "orderDone";
   readonly terminal: "filled" | "cancelled";
-  readonly cancelReason?: WsCancelReason;
+  readonly cancelReason: WsCancelReason | null;
 }
 
 export interface WsOrderReplacedFrame extends WsOrderHeader {
   readonly type: "orderReplaced";
-  readonly reqId?: U64String;
-  readonly reqSession?: number;
+  readonly reqRef: U64String;
+  readonly reqSession: number;
   readonly price: U128String;
   readonly qty: U64String;
 }
 
 export interface WsReplaceRejectedFrame extends WsOrderHeader {
   readonly type: "replaceRejected";
-  readonly reqId?: U64String;
-  readonly reqSession?: number;
+  readonly reqRef: U64String;
+  readonly reqSession: number;
   readonly reason: string;
-  readonly subCode?: number;
+  readonly subCode: number;
 }
 
 export interface WsCancelRejectedFrame extends WsOrderHeader {
   readonly type: "cancelRejected";
-  readonly reqId?: U64String;
-  readonly reqSession?: number;
+  readonly reqRef: U64String;
+  readonly reqSession: number;
   readonly reason: string;
 }
 
 export interface WsEdgeRejectFrame {
   readonly type: "edgeReject";
-  readonly reqId?: U64String;
-  readonly clOrdId?: U64String;
-  readonly orderId?: U64String;
+  readonly refTemplate: string;
+  readonly reqRef: U64String;
+  readonly clOrdId: U64String;
+  readonly orderId: U64String;
   readonly reason: string;
-  readonly text?: string;
+  readonly text: string;
 }
 
 export interface WsReplayGapFrame {
@@ -1478,8 +1584,8 @@ export interface WsSessionClosedFrame extends WsReportHeader {
 
 export interface WsTriggerAcceptedFrame extends WsReportHeader {
   readonly type: "triggerAccepted";
-  readonly reqId?: U64String;
-  readonly reqSession?: number;
+  readonly reqRef: U64String;
+  readonly reqSession: number;
   readonly triggerId: U64String;
   readonly clOrdId: U64String;
   readonly instrument: number;
@@ -1497,8 +1603,8 @@ export interface WsTriggerAcceptedFrame extends WsReportHeader {
 
 export interface WsTriggerRejectedFrame extends WsReportHeader {
   readonly type: "triggerRejected";
-  readonly reqId?: U64String;
-  readonly reqSession?: number;
+  readonly reqRef: U64String;
+  readonly reqSession: number;
   readonly clOrdId: U64String;
   readonly reason: string;
 }
@@ -1512,8 +1618,8 @@ export interface WsTriggerFiredFrame extends WsReportHeader {
 
 export interface WsTriggerCancelledFrame extends WsReportHeader {
   readonly type: "triggerCancelled";
-  readonly reqId?: U64String;
-  readonly reqSession?: number;
+  readonly reqRef: U64String;
+  readonly reqSession: number;
   readonly triggerId: U64String;
   readonly reason: string;
 }
@@ -1556,78 +1662,76 @@ export interface WsAdlCloseFrame extends WsReportHeader {
 
 export interface WsLiquidationStatusFrame extends WsReportHeader {
   readonly type: "liquidationStatus";
-  readonly state: string;
-  readonly outcome?: string;
+  readonly state: LiquidationState;
+  readonly outcome: LiquidationOutcome;
 }
 
 export interface WsAccountCollateralSnapshot {
-  readonly seq?: U64String;
-  readonly t?: U64String;
+  readonly seq: U64String;
+  readonly t: U64String;
   readonly cash: I128String;
-  readonly xyz?: I128String;
-  readonly equity?: I128String;
-  readonly collateral?: I128String;
-  readonly im?: I128String;
-  readonly mm?: I128String;
+  readonly xyz: I128String;
+  readonly equity: I128String;
+  readonly collateral: I128String;
+  readonly im: I128String;
+  readonly mm: I128String;
+  readonly margins?: readonly PositionMargin[];
   readonly positions?: readonly PositionView[];
   readonly closed?: ClosedTotals;
-  readonly [key: string]: unknown;
 }
 
 export interface WsAccountSnapshotFrame {
   readonly type: "accountSnapshot";
-  readonly id?: number;
+  readonly id: number;
   readonly seq: U64String;
   readonly t: U64String;
-  readonly orders: readonly Record<string, unknown>[];
-  readonly positions: readonly Record<string, unknown>[];
-  readonly collateral?: WsAccountCollateralSnapshot | null;
+  readonly orders: readonly OpenOrder[];
   readonly triggers?: readonly TriggerRow[];
-  readonly [key: string]: unknown;
+  readonly positions: readonly WsAccountPosition[];
+  readonly collateral: WsAccountCollateralSnapshot | null;
+  readonly liquidation: Liquidation | null;
+  readonly equityHistory?: readonly EquityPoint[];
+  readonly settled?: readonly SettledRow[];
 }
 
 export interface WsOpenOrderFrame {
   readonly type: "openOrder";
+  readonly seq: U64String;
+  readonly t: U64String;
   readonly orderId: U64String;
   readonly clOrdId: U64String;
+  readonly session: number;
   readonly instrument: number;
   readonly side: WsSide;
   readonly price: U128String;
-  readonly qty: U64String;
   readonly leaves: U64String;
   readonly cumQty: U64String;
-  readonly cumCash: I128String;
   readonly status: string;
-  readonly session?: number;
 }
+
+export type WsTriggerStatus = "open" | "fired" | "cancelled";
 
 export interface WsOpenTriggerFrame extends TriggerRow {
   readonly type: "openTrigger";
+  readonly seq: U64String;
+  readonly t: U64String;
+  readonly status: WsTriggerStatus;
 }
 
 export interface WsPositionFrame {
   readonly type: "position";
+  readonly seq: U64String;
+  readonly t: U64String;
   readonly instrument: number;
   readonly lots: SignedLotsString;
-  readonly avgPrice?: DecimalString;
-  readonly [key: string]: unknown;
 }
 
-export interface WsSettledFrame {
+export interface WsSettledFrame extends SettledRow {
   readonly type: "settled";
-  readonly instrument: number;
-  readonly cash: I128String;
-  readonly atRunStart?: string;
-  readonly [key: string]: unknown;
 }
 
-export interface WsCollateralFrame {
+export interface WsCollateralFrame extends WsAccountCollateralSnapshot {
   readonly type: "collateral";
-  readonly cash: I128String;
-  readonly xyz?: I128String;
-  readonly positions?: readonly PositionView[];
-  readonly closed?: ClosedTotals;
-  readonly [key: string]: unknown;
 }
 
 export type WsServerFrame =

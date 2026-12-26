@@ -119,6 +119,10 @@ npm install @quantstratum/xynthex
 
 # pnpm
 pnpm add @quantstratum/xynthex
+
+# GitHub (builds dist/ automatically via the prepare script)
+npm install github:quantstratum/xynthex-js
+npm install github:quantstratum/xynthex-js#v0.7.1
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -151,7 +155,7 @@ console.log("key capped:", session.apiKey.capped);
 
 // 2. Trade immediately with the pre-wired RestClient
 const account = await session.rest.account();
-console.log("cash balance (quanta):", account.collateral.cash);
+console.log("cash balance (quanta):", account.collateral?.cash);
 
 // 3. Manage the account with an account-scoped API key
 const authed = new AuthClient({
@@ -220,7 +224,7 @@ import { RestClient } from "@quantstratum/xynthex";
 
 const rest = new RestClient({
   baseUrl: "https://xynthex.quantstratum.com",
-  token: process.env["XYNTHEX_TOKEN"],
+  token: process.env["XYNTHEX_TOKEN"] ?? "",
   timeoutMs: 10_000,
 });
 
@@ -243,7 +247,7 @@ console.log({
   runId: status.runId,
   recentRuns: runs.length,
   activeInstruments: instruments.length,
-  bestBid: book.bids?.[0],
+  bestBid: book.levels.find((level) => level.side === "bid"),
   recentTrades: trades.length,
   positionCount: account.positionCount,
   fills: fills.length,

@@ -379,4 +379,172 @@ describe("FIX 4.4 codec and FixClient", () => {
 
     client.close();
   });
+
+  it("parses SecurityList (35=y) NoRelatedSym repeating group into typed instruments", () => {
+    const secListBytes = encodeFixMessage(
+      {
+        msgType: "y",
+        msgSeqNum: 15,
+        senderCompId: "XYNTHEX",
+        targetCompId: "ACC42",
+        sendingTime: "20261226-12:00:00.000",
+      },
+      [
+        { tag: 320, value: "sec-req-1" },
+        { tag: 322, value: "1" },
+        { tag: 560, value: "0" },
+        { tag: 393, value: "3" },
+        { tag: 893, value: "Y" },
+        { tag: 146, value: "3" },
+        // Instrument 1: Spot
+        { tag: 55, value: "XYZ-USDC" },
+        { tag: 48, value: "1" },
+        { tag: 22, value: "8" },
+        { tag: 167, value: "FOR" },
+        { tag: 762, value: "SPOT" },
+        { tag: 231, value: "1" },
+        { tag: 15, value: "USDC" },
+        { tag: 561, value: "1" },
+        { tag: 562, value: "1" },
+        { tag: 969, value: "0.01" },
+        { tag: 20014, value: "0.001" },
+        { tag: 20016, value: "100000" },
+        { tag: 326, value: "17" },
+        // Instrument 2: Perpetual
+        { tag: 55, value: "XYZ-PERP" },
+        { tag: 48, value: "2" },
+        { tag: 22, value: "8" },
+        { tag: 167, value: "FUT" },
+        { tag: 762, value: "PERP" },
+        { tag: 231, value: "1" },
+        { tag: 711, value: "1" },
+        { tag: 311, value: "XYZ" },
+        { tag: 15, value: "USDC" },
+        { tag: 561, value: "1" },
+        { tag: 562, value: "1" },
+        { tag: 969, value: "0.05" },
+        { tag: 20014, value: "0.01" },
+        { tag: 20016, value: "50000" },
+        { tag: 326, value: "17" },
+        // Instrument 3: Dated European Option
+        { tag: 55, value: "XYZ-20270107-1000-C" },
+        { tag: 48, value: "3" },
+        { tag: 22, value: "8" },
+        { tag: 167, value: "OPT" },
+        { tag: 762, value: "EURO" },
+        { tag: 200, value: "202701" },
+        { tag: 541, value: "20270107" },
+        { tag: 202, value: "1000" },
+        { tag: 201, value: "1" },
+        { tag: 231, value: "1" },
+        { tag: 711, value: "1" },
+        { tag: 311, value: "XYZ" },
+        { tag: 15, value: "USDC" },
+        { tag: 561, value: "1" },
+        { tag: 562, value: "1" },
+        { tag: 969, value: "0.01" },
+        { tag: 20014, value: "0.1" },
+        { tag: 20016, value: "10000" },
+        { tag: 326, value: "2" },
+      ],
+    );
+
+    const parsed = parseFixMessage(decodeFixMessage(secListBytes));
+    expect(parsed.kind).toBe("securityList");
+    if (parsed.kind !== "securityList") {
+      return;
+    }
+
+    expect(parsed.securityReqId).toBe("sec-req-1");
+    expect(parsed.securityResponseId).toBe("1");
+    expect(parsed.securityRequestResult).toBe("0");
+    expect(parsed.totNoRelatedSym).toBe(3);
+    expect(parsed.lastFragment).toBe(true);
+    expect(parsed.text).toBeUndefined();
+    expect(parsed.instruments).toEqual([
+      {
+        symbol: "XYZ-USDC",
+        securityId: "1",
+        securityIdSource: "8",
+        securityType: "FOR",
+        securitySubType: "SPOT",
+        maturityMonthYear: undefined,
+        maturityDate: undefined,
+        strikePrice: undefined,
+        putOrCall: undefined,
+        contractMultiplier: "1",
+        underlyingSymbol: undefined,
+        currency: "USDC",
+        roundLot: "1",
+        minTradeVol: "1",
+        minPriceIncrement: "0.01",
+        lotSize: "0.001",
+        maxTradeVol: "100000",
+        securityTradingStatus: "17",
+      },
+      {
+        symbol: "XYZ-PERP",
+        securityId: "2",
+        securityIdSource: "8",
+        securityType: "FUT",
+        securitySubType: "PERP",
+        maturityMonthYear: undefined,
+        maturityDate: undefined,
+        strikePrice: undefined,
+        putOrCall: undefined,
+        contractMultiplier: "1",
+        underlyingSymbol: "XYZ",
+        currency: "USDC",
+        roundLot: "1",
+        minTradeVol: "1",
+        minPriceIncrement: "0.05",
+        lotSize: "0.01",
+        maxTradeVol: "50000",
+        securityTradingStatus: "17",
+      },
+      {
+        symbol: "XYZ-20270107-1000-C",
+        securityId: "3",
+        securityIdSource: "8",
+        securityType: "OPT",
+        securitySubType: "EURO",
+        maturityMonthYear: "202701",
+        maturityDate: "20270107",
+        strikePrice: "1000",
+        putOrCall: "1",
+        contractMultiplier: "1",
+        underlyingSymbol: "XYZ",
+        currency: "USDC",
+        roundLot: "1",
+        minTradeVol: "1",
+        minPriceIncrement: "0.01",
+        lotSize: "0.1",
+        maxTradeVol: "10000",
+        securityTradingStatus: "2",
+      },
+    ]);
+
+    const refusedBytes = encodeFixMessage(
+      {
+        msgType: "y",
+        msgSeqNum: 16,
+        senderCompId: "XYNTHEX",
+        targetCompId: "ACC42",
+        sendingTime: "20261226-12:00:01.000",
+      },
+      [
+        { tag: 320, value: "sec-req-bad" },
+        { tag: 322, value: "2" },
+        { tag: 560, value: "1" },
+        { tag: 58, value: "Unsupported" },
+      ],
+    );
+    const refused = parseFixMessage(decodeFixMessage(refusedBytes));
+    expect(refused.kind).toBe("securityList");
+    if (refused.kind === "securityList") {
+      expect(refused.securityRequestResult).toBe("1");
+      expect(refused.text).toBe("Unsupported");
+      expect(refused.instruments).toEqual([]);
+    }
+  });
 });

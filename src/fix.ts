@@ -41,6 +41,27 @@ export interface FixMessage {
   getAll(tag: number): readonly string[];
 }
 
+export interface FixSecurityListInstrument {
+  readonly symbol: string;
+  readonly securityId: string | undefined;
+  readonly securityIdSource: string | undefined;
+  readonly securityType: string | undefined;
+  readonly securitySubType: string | undefined;
+  readonly maturityMonthYear: string | undefined;
+  readonly maturityDate: string | undefined;
+  readonly strikePrice: string | undefined;
+  readonly putOrCall: string | undefined;
+  readonly contractMultiplier: string | undefined;
+  readonly underlyingSymbol: string | undefined;
+  readonly currency: string | undefined;
+  readonly roundLot: string | undefined;
+  readonly minTradeVol: string | undefined;
+  readonly minPriceIncrement: string | undefined;
+  readonly lotSize: string | undefined;
+  readonly maxTradeVol: string | undefined;
+  readonly securityTradingStatus: string | undefined;
+}
+
 export type ParsedFixMessage =
   | {
       readonly kind: "logon";
@@ -143,6 +164,10 @@ export type ParsedFixMessage =
       readonly securityReqId: string | undefined;
       readonly securityResponseId: string | undefined;
       readonly securityRequestResult: string | undefined;
+      readonly totNoRelatedSym: number | undefined;
+      readonly lastFragment: boolean | undefined;
+      readonly text: string | undefined;
+      readonly instruments: readonly FixSecurityListInstrument[];
     }
   | {
       readonly kind: "securityStatus";
@@ -351,6 +376,147 @@ export function decodeFixMessage(frameBytes: Uint8Array): FixMessage {
   };
 }
 
+function parseOptionalFixBool(value: string | undefined): boolean | undefined {
+  if (value === "Y") {
+    return true;
+  }
+  if (value === "N") {
+    return false;
+  }
+  return undefined;
+}
+
+interface MutableSecurityListInstrument {
+  symbol: string;
+  securityId: string | undefined;
+  securityIdSource: string | undefined;
+  securityType: string | undefined;
+  securitySubType: string | undefined;
+  maturityMonthYear: string | undefined;
+  maturityDate: string | undefined;
+  strikePrice: string | undefined;
+  putOrCall: string | undefined;
+  contractMultiplier: string | undefined;
+  underlyingSymbol: string | undefined;
+  currency: string | undefined;
+  roundLot: string | undefined;
+  minTradeVol: string | undefined;
+  minPriceIncrement: string | undefined;
+  lotSize: string | undefined;
+  maxTradeVol: string | undefined;
+  securityTradingStatus: string | undefined;
+}
+
+function createSecurityListInstrument(symbol: string): MutableSecurityListInstrument {
+  return {
+    symbol,
+    securityId: undefined,
+    securityIdSource: undefined,
+    securityType: undefined,
+    securitySubType: undefined,
+    maturityMonthYear: undefined,
+    maturityDate: undefined,
+    strikePrice: undefined,
+    putOrCall: undefined,
+    contractMultiplier: undefined,
+    underlyingSymbol: undefined,
+    currency: undefined,
+    roundLot: undefined,
+    minTradeVol: undefined,
+    minPriceIncrement: undefined,
+    lotSize: undefined,
+    maxTradeVol: undefined,
+    securityTradingStatus: undefined,
+  };
+}
+
+function parseSecurityListInstruments(fields: readonly FixField[]): readonly FixSecurityListInstrument[] {
+  const groupStart = fields.findIndex((field) => field.tag === 146);
+  if (groupStart === -1) {
+    return [];
+  }
+
+  const instruments: FixSecurityListInstrument[] = [];
+  let current: MutableSecurityListInstrument | undefined;
+
+  for (let i = groupStart + 1; i < fields.length; i++) {
+    const field = fields[i];
+    if (field === undefined || field.tag === 10) {
+      break;
+    }
+    if (field.tag === 55) {
+      if (current !== undefined) {
+        instruments.push(current);
+      }
+      current = createSecurityListInstrument(field.value);
+      continue;
+    }
+    if (current === undefined) {
+      continue;
+    }
+    switch (field.tag) {
+      case 48:
+        current.securityId = field.value;
+        break;
+      case 22:
+        current.securityIdSource = field.value;
+        break;
+      case 167:
+        current.securityType = field.value;
+        break;
+      case 762:
+        current.securitySubType = field.value;
+        break;
+      case 200:
+        current.maturityMonthYear = field.value;
+        break;
+      case 541:
+        current.maturityDate = field.value;
+        break;
+      case 202:
+        current.strikePrice = field.value;
+        break;
+      case 201:
+        current.putOrCall = field.value;
+        break;
+      case 231:
+        current.contractMultiplier = field.value;
+        break;
+      case 311:
+        current.underlyingSymbol = field.value;
+        break;
+      case 15:
+        current.currency = field.value;
+        break;
+      case 561:
+        current.roundLot = field.value;
+        break;
+      case 562:
+        current.minTradeVol = field.value;
+        break;
+      case 969:
+        current.minPriceIncrement = field.value;
+        break;
+      case 20014:
+        current.lotSize = field.value;
+        break;
+      case 20016:
+        current.maxTradeVol = field.value;
+        break;
+      case 326:
+        current.securityTradingStatus = field.value;
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (current !== undefined) {
+    instruments.push(current);
+  }
+  return instruments;
+}
+
 /**
  * Parse a decoded `FixMessage` into a typed `ParsedFixMessage` discriminated union.
  */
@@ -469,6 +635,10 @@ export function parseFixMessage(msg: FixMessage): ParsedFixMessage {
         securityReqId: msg.get(320),
         securityResponseId: msg.get(322),
         securityRequestResult: msg.get(560),
+        totNoRelatedSym: parseOptionalInt(msg.get(393)),
+        lastFragment: parseOptionalFixBool(msg.get(893)),
+        text: msg.get(58),
+        instruments: parseSecurityListInstruments(msg.fields),
       };
     case "f":
       return {
