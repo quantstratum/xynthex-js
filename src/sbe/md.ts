@@ -2,7 +2,7 @@
 
 import * as tls from "node:tls";
 import type { Duplex } from "node:stream";
-import { CodecError, ProtocolError, SessionError } from "../errors.js";
+import { CodecError, HeartbeatTimeoutError, ProtocolError, SessionError } from "../errors.js";
 import type { Dec128, SbeScopeValue } from "../types.js";
 import {
   LenPrefixFrameBuffer,
@@ -26,6 +26,7 @@ import {
 
 export const DEFAULT_SBE_MD_HOST = "xynthex.quantstratum.com";
 export const DEFAULT_SBE_MD_PORT = 9880;
+export const DEFAULT_SBE_MD_HEARTBEAT_MS = 5_000;
 
 export const SbeMdTemplate = {
   MdLogon: 1,
@@ -657,6 +658,8 @@ export interface SbeMdClientOptions {
   readonly token: string;
   readonly handshakeTimeoutMs?: number;
   readonly tlsOptions?: tls.ConnectionOptions;
+  /** Optional override for silent-cut detection in milliseconds (default: `3 * MdLogonAck.heartbeatMs`, fallback `15000`). */
+  readonly livenessTimeoutMs?: number;
   /** Optional custom Duplex stream factory for unit tests. */
   readonly connectTransport?: () => Promise<Duplex>;
 }
@@ -675,10 +678,14 @@ export class SbeMdClient {
   private readonly token: string;
   private readonly handshakeTimeoutMs: number;
   private readonly tlsOptions: tls.ConnectionOptions;
+  private readonly livenessTimeoutMs: number | undefined;
   private readonly connectTransport: (() => Promise<Duplex>) | undefined;
 
   private socket: Duplex | undefined;
   private closed = false;
+  private terminalError: Error | undefined;
+  private activeLivenessTimeoutMs: number | undefined;
+  private livenessTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly frameBuffer = new LenPrefixFrameBuffer();
 
   private readonly messageListeners = new Set<(msg: SbeMdMessage) => void>();
@@ -692,6 +699,15 @@ export class SbeMdClient {
     this.token = options.token;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 5_000;
     this.tlsOptions = options.tlsOptions ?? {};
+    if (
+      options.livenessTimeoutMs !== undefined &&
+      (!Number.isFinite(options.livenessTimeoutMs) || options.livenessTimeoutMs <= 0)
+    ) {
+      throw new SessionError(
+        `sbe-md livenessTimeoutMs must be a positive finite number, got ${options.livenessTimeoutMs}`,
+      );
+    }
+    this.livenessTimeoutMs = options.livenessTimeoutMs;
     this.connectTransport = options.connectTransport;
   }
 
@@ -703,6 +719,10 @@ export class SbeMdClient {
       throw new SessionError("sbe-md client is already connected");
     }
     this.closed = false;
+    this.terminalError = undefined;
+    this.clearLivenessTimer();
+    this.activeLivenessTimeoutMs = undefined;
+    this.queue.length = 0;
 
     const sock =
       this.connectTransport !== undefined
@@ -747,12 +767,17 @@ export class SbeMdClient {
     });
 
     sock.on("close", () => {
+      this.clearLivenessTimer();
       this.closed = true;
       this.socket = undefined;
       while (this.waiters.length > 0) {
         const w = this.waiters.shift();
         if (w !== undefined) {
-          w.resolve({ value: undefined, done: true });
+          if (this.terminalError !== undefined) {
+            w.reject(this.terminalError);
+          } else {
+            w.resolve({ value: undefined, done: true });
+          }
         }
       }
     });
@@ -776,6 +801,10 @@ export class SbeMdClient {
           settled = true;
           clearTimeout(timer);
           unsub();
+          const heartbeatMs =
+            msg.heartbeatMs > 0 ? msg.heartbeatMs : DEFAULT_SBE_MD_HEARTBEAT_MS;
+          this.activeLivenessTimeoutMs = this.livenessTimeoutMs ?? 3 * heartbeatMs;
+          this.resetLivenessTimer();
           resolve(msg);
         } else if (msg.kind === "mdLogonReject") {
           settled = true;
@@ -818,6 +847,9 @@ export class SbeMdClient {
   public messages(): AsyncIterableIterator<SbeMdMessage> {
     const iterator: AsyncIterableIterator<SbeMdMessage> = {
       next: (): Promise<IteratorResult<SbeMdMessage>> => {
+        if (this.terminalError !== undefined) {
+          return Promise.reject(this.terminalError);
+        }
         const queued = this.queue.shift();
         if (queued !== undefined) {
           return Promise.resolve({ value: queued, done: false });
@@ -837,6 +869,7 @@ export class SbeMdClient {
   }
 
   public close(): void {
+    this.clearLivenessTimer();
     this.closed = true;
     if (this.socket !== undefined) {
       this.socket.end();
@@ -846,6 +879,9 @@ export class SbeMdClient {
   }
 
   private writePayload(payload: Uint8Array): void {
+    if (this.terminalError !== undefined) {
+      throw this.terminalError;
+    }
     if (this.socket === undefined || this.closed) {
       throw new SessionError("sbe-md transport is not connected");
     }
@@ -853,6 +889,10 @@ export class SbeMdClient {
   }
 
   private dispatch(msg: SbeMdMessage): void {
+    if (this.terminalError !== undefined) {
+      return;
+    }
+    this.resetLivenessTimer();
     for (const listener of this.messageListeners) {
       listener(msg);
     }
@@ -861,6 +901,52 @@ export class SbeMdClient {
       waiter.resolve({ value: msg, done: false });
     } else {
       this.queue.push(msg);
+    }
+  }
+
+  private clearLivenessTimer(): void {
+    if (this.livenessTimer !== undefined) {
+      clearTimeout(this.livenessTimer);
+      this.livenessTimer = undefined;
+    }
+  }
+
+  private resetLivenessTimer(): void {
+    if (
+      this.closed ||
+      this.terminalError !== undefined ||
+      this.activeLivenessTimeoutMs === undefined
+    ) {
+      return;
+    }
+    this.clearLivenessTimer();
+    const timeoutMs = this.activeLivenessTimeoutMs;
+    const timer = setTimeout(() => {
+      this.abortHeartbeatTimeout(timeoutMs);
+    }, timeoutMs);
+    timer.unref();
+    this.livenessTimer = timer;
+  }
+
+  private abortHeartbeatTimeout(timeoutMs: number): void {
+    if (this.closed || this.terminalError !== undefined) {
+      return;
+    }
+    this.clearLivenessTimer();
+    const err = new HeartbeatTimeoutError("sbe-md", timeoutMs);
+    this.terminalError = err;
+    this.closed = true;
+    this.emitError(err);
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters.shift();
+      if (waiter !== undefined) {
+        waiter.reject(err);
+      }
+    }
+    const sock = this.socket;
+    this.socket = undefined;
+    if (sock !== undefined) {
+      sock.destroy();
     }
   }
 

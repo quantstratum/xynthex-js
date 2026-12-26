@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  ApiError,
   ProtocolError,
   RestClient,
   RestTrading,
@@ -506,7 +507,7 @@ describe("RestTrading", () => {
     });
 
     const trading = new RestTrading(mock.client);
-    const res = await trading.cancelAllOrders({ instrument: 1 });
+    const res = await trading.cancelAllOrders({ instrumentFilter: 1 });
 
     expect(res.massCancelledCount).toBe(2);
     expect(res.ownSessionOrders).toEqual([11n, 12n]);
@@ -1104,5 +1105,293 @@ describe("WsTrading", () => {
     expect(results[1]?.rolledBack).toEqual([901n]);
     expect(results[1]?.reason).toBe("Rejected");
     expect(results[2]?.reason).toBe("not a single trigger or a pair");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. Regression Tests: Read Retry on 503 IngressFull (#15) & Option Safety (#17)
+// ---------------------------------------------------------------------------
+
+describe("RestTrading read retry on 503 IngressFull (#15)", () => {
+  it("retries read calls on 503 IngressFull:hub followed by 200 and succeeds", async () => {
+    let positionsAttempts = 0;
+    const { client, requests } = createMockRest((req) => {
+      if (req.method === "GET" && req.path === "/api/v1/positions") {
+        positionsAttempts += 1;
+        if (positionsAttempts < 3) {
+          return {
+            status: 503,
+            body: { reason: "IngressFull:hub", detail: "account view not ready yet" },
+          };
+        }
+        return {
+          status: 200,
+          body: {
+            positions: [{ instrument: 1, lots: "10" }],
+            next: null,
+          },
+        };
+      }
+      if (req.method === "GET" && req.path === "/api/v1/instruments") {
+        return { status: 200, body: { instruments: [PERP_META] } };
+      }
+      if (req.method === "POST" && req.path === "/api/v1/orders") {
+        return {
+          status: 200,
+          body: { outcome: "accepted", orderId: "501", status: "filled" },
+        };
+      }
+      throw new Error(`unexpected ${req.method} ${req.path}`);
+    });
+
+    const trading = new RestTrading(client, {
+      readRetryTimeoutMs: 500,
+      readRetryInitialDelayMs: 5,
+      readRetryMaxDelayMs: 10,
+    });
+
+    const res = await trading.closeAllPositions();
+    expect(positionsAttempts).toBe(3);
+    expect(res.sent).toHaveLength(1);
+    expect(res.sent[0]?.orderId).toBe(501n);
+    expect(res.failures).toEqual([]);
+    expect(requests.filter((r) => r.method === "POST" && r.path === "/api/v1/orders")).toHaveLength(1);
+  });
+
+  it("exhausts retries on persistent 503 IngressFull:hub and throws original ApiError", async () => {
+    let attempts = 0;
+    const { client } = createMockRest((req) => {
+      if (req.method === "GET" && req.path === "/api/v1/positions") {
+        attempts += 1;
+        return {
+          status: 503,
+          body: { reason: "IngressFull:hub", detail: "still warming up" },
+        };
+      }
+      throw new Error(`unexpected ${req.method} ${req.path}`);
+    });
+
+    const trading = new RestTrading(client, {
+      readRetryTimeoutMs: 30,
+      readRetryInitialDelayMs: 5,
+      readRetryMaxDelayMs: 10,
+    });
+
+    let caught: unknown;
+    try {
+      await trading.closeAllPositions();
+    } catch (err: unknown) {
+      caught = err;
+    }
+
+    expect(attempts).toBeGreaterThanOrEqual(2);
+    expect(caught).toBeInstanceOf(ApiError);
+    if (caught instanceof ApiError) {
+      expect(caught.status).toBe(503);
+      expect(caught.reason).toBe("IngressFull:hub");
+    }
+  });
+
+  it("never retries POST /api/v1/orders on 503 IngressFull:hub", async () => {
+    let postAttempts = 0;
+    const { client } = createMockRest((req) => {
+      if (req.method === "POST" && req.path === "/api/v1/orders") {
+        postAttempts += 1;
+        return {
+          status: 503,
+          body: { reason: "IngressFull:hub", detail: "hub busy" },
+        };
+      }
+      throw new Error(`unexpected ${req.method} ${req.path}`);
+    });
+
+    const trading = new RestTrading(client, {
+      readRetryTimeoutMs: 500,
+      readRetryInitialDelayMs: 5,
+      readRetryMaxDelayMs: 10,
+    });
+
+    const res = await trading.closePosition(1, {
+      position: { instrument: 1, lots: "10" },
+      instrumentMeta: PERP_META,
+    });
+
+    expect(postAttempts).toBe(1);
+    expect(res.sent).toEqual([]);
+    expect(res.failures).toHaveLength(1);
+    expect(res.failures[0]?.reason).toContain("IngressFull:hub");
+  });
+});
+
+describe("Unified instrumentFilter and strict option validation (#17)", () => {
+  it("filters by { instrumentFilter: 1 } identically on REST and WS cancelAllOrders", async () => {
+    const { client, requests } = createMockRest((req) => {
+      if (req.method === "GET" && req.path === "/api/v1/orders") {
+        return {
+          status: 200,
+          body: {
+            orders: [
+              { orderId: "10", session: 7, instrument: 1 },
+              { orderId: "11", session: 99, instrument: 1 },
+              { orderId: "12", session: 7, instrument: 2 },
+              { orderId: "13", session: 99, instrument: 2 },
+            ],
+          },
+        };
+      }
+      if (req.method === "GET" && req.path === "/api/v1/session") {
+        return { status: 200, body: { session: 7 } };
+      }
+      if (req.method === "DELETE" && req.path.startsWith("/api/v1/orders?")) {
+        return { status: 200, body: { outcome: "accepted", orders: 1 } };
+      }
+      if (req.method === "DELETE" && req.path === "/api/v1/orders/11") {
+        return { status: 200, body: { outcome: "accepted" } };
+      }
+      throw new Error(`unexpected ${req.method} ${req.path}`);
+    });
+
+    const restTrading = new RestTrading(client);
+    const restRes = await restTrading.cancelAllOrders({ instrumentFilter: 1 });
+    expect(restRes.ownSessionOrders).toEqual([10n]);
+    expect(restRes.massCancelledCount).toBe(1);
+    expect(restRes.individualCancelled).toEqual([11n]);
+    expect(restRes.failures).toEqual([]);
+    expect(requests.some((r) => r.method === "DELETE" && r.path.includes("instrument=1"))).toBe(true);
+    expect(requests.some((r) => r.path === "/api/v1/orders/13")).toBe(false);
+
+    const { ws, sock } = await connectMockWs((frame, s) => {
+      if (frame["type"] === "massCancel") {
+        s.triggerServerJson({
+          ...makeReportHeader(7),
+          type: "massCancelReport",
+          reqRef: String(frame["reqId"]),
+          reqSession: 7,
+          scope: "instrument",
+          instrument: 1,
+          side: "both",
+          triggers: false,
+          outcome: "ok",
+          orders: 1,
+          triggersCancelled: 0,
+        });
+      } else if (frame["type"] === "cancelOrder") {
+        s.triggerServerJson({
+          ...makeReportHeader(99),
+          type: "orderDone",
+          orderId: String(frame["orderId"]),
+          clOrdId: "0",
+          instrument: 1,
+          side: "buy",
+          cumQty: "0",
+          cumCash: "0",
+          leaves: "0",
+          status: "cancelled",
+          terminal: "cancelled",
+          cancelReason: "requested",
+        });
+      }
+    });
+
+    const wsTrading = new WsTrading(ws);
+    const wsRes = await wsTrading.cancelAllOrders(
+      [
+        { orderId: "10", session: 7, instrument: 1 },
+        { orderId: "11", session: 99, instrument: 1 },
+        { orderId: "12", session: 7, instrument: 2 },
+        { orderId: "13", session: 99, instrument: 2 },
+      ],
+      7,
+      { instrumentFilter: 1 },
+    );
+    expect(wsRes.ownSessionOrders).toEqual([10n]);
+    expect(wsRes.massCancelledCount).toBe(1);
+    expect(wsRes.individualCancelled).toEqual([11n]);
+    expect(wsRes.failures).toEqual([]);
+    const massCancelFrame = sock.sent.find((f) => f["type"] === "massCancel");
+    expect(massCancelFrame?.["instrument"]).toBe(1);
+    await ws.close();
+  });
+
+  it("keeps deprecated instrument alias on RestTrading.cancelAllOrders and rejects conflicting values", async () => {
+    const { client, requests } = createMockRest((req) => {
+      if (req.method === "GET" && req.path === "/api/v1/orders") {
+        return {
+          status: 200,
+          body: {
+            orders: [
+              { orderId: "10", session: 7, instrument: 1 },
+              { orderId: "12", session: 7, instrument: 2 },
+            ],
+          },
+        };
+      }
+      if (req.method === "GET" && req.path === "/api/v1/session") {
+        return { status: 200, body: { session: 7 } };
+      }
+      if (req.method === "DELETE" && req.path.startsWith("/api/v1/orders?")) {
+        return { status: 200, body: { outcome: "accepted", orders: 1 } };
+      }
+      throw new Error(`unexpected ${req.method} ${req.path}`);
+    });
+
+    const trading = new RestTrading(client);
+    const conflictingOpts: Record<string, unknown> = { instrumentFilter: 1, instrument: 2 };
+    await expect(trading.cancelAllOrders(conflictingOpts)).rejects.toThrow(TypeError);
+    expect(requests).toHaveLength(0);
+
+    const legacyOpts: Record<string, unknown> = { instrument: 1 };
+    const res = await trading.cancelAllOrders(legacyOpts);
+    expect(res.ownSessionOrders).toEqual([10n]);
+    expect(res.massCancelledCount).toBe(1);
+  });
+
+  it("throws TypeError and sends zero requests when an unknown option key is passed", async () => {
+    const { client, requests } = createMockRest(() => {
+      throw new Error("no HTTP request should be sent for unknown options");
+    });
+    const restTrading = new RestTrading(client);
+
+    await expect(
+      restTrading.cancelAllOrders({ unknownFilter: 1 } as unknown as Record<string, unknown>),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      restTrading.closePosition(1, { bogus: true } as unknown as Record<string, unknown>),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      restTrading.closeAllPositions({ instrument: 1 } as unknown as Record<string, unknown>),
+    ).rejects.toThrow(TypeError);
+    expect(requests).toHaveLength(0);
+
+    const { ws, sock } = await connectMockWs(() => {
+      throw new Error("no WS frame should be sent for unknown options");
+    });
+    const sentBefore = sock.sent.length;
+    const wsTrading = new WsTrading(ws);
+
+    await expect(
+      wsTrading.cancelAllOrders(
+        [{ orderId: "10", session: 7, instrument: 1 }],
+        7,
+        { instrument: 1 } as unknown as Record<string, unknown>,
+      ),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      wsTrading.closePosition(
+        { instrument: 1, lots: 5n },
+        PERP_META,
+        { unknownKey: true } as unknown as Record<string, unknown>,
+      ),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      wsTrading.closeAllPositions(
+        [{ instrument: 1, lots: 5n }],
+        [PERP_META],
+        { instrument: 1 } as unknown as Record<string, unknown>,
+      ),
+    ).rejects.toThrow(TypeError);
+
+    expect(sock.sent).toHaveLength(sentBefore);
+    await ws.close();
   });
 });

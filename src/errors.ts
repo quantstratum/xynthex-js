@@ -123,6 +123,32 @@ export class SlowConsumerError extends SessionError {
 }
 
 /**
+ * Error raised when a streaming session receives no incoming frames for
+ * three heartbeat or keepalive intervals, indicating a silent network cut.
+ */
+export class HeartbeatTimeoutError extends SessionError {
+  public override readonly code = "HEARTBEAT_TIMEOUT";
+  public readonly protocol: string;
+  public readonly timeoutMs: number;
+
+  public constructor(
+    protocol: string,
+    timeoutMs: number,
+    message?: string,
+    options?: ErrorOptions,
+  ) {
+    super(
+      message ?? `${protocol} session timed out after ${timeoutMs} ms without incoming frames`,
+      undefined,
+      options,
+    );
+    this.name = "HeartbeatTimeoutError";
+    this.protocol = protocol;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+/**
  * Error raised when binary or text encoding/decoding fails (truncated buffer,
  * invalid block length, schema mismatch, or out-of-range integer).
  */

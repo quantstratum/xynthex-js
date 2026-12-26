@@ -3,7 +3,7 @@
 import * as crypto from "node:crypto";
 import * as tls from "node:tls";
 import type { Duplex } from "node:stream";
-import { CodecError, ProtocolError, SessionError } from "../errors.js";
+import { CodecError, HeartbeatTimeoutError, ProtocolError, SessionError } from "../errors.js";
 import type {
   Dec128,
   FixpFlowTypeValue,
@@ -903,6 +903,8 @@ export interface SbeOeClientOptions {
   readonly handshakeTimeoutMs?: number;
   readonly sessionId?: Uint8Array;
   readonly tlsOptions?: tls.ConnectionOptions;
+  /** Optional override for silent-cut detection in milliseconds (default: `3 * EstablishmentAck.keepaliveInterval`, fallback `15000`). */
+  readonly livenessTimeoutMs?: number;
   /** Optional custom Duplex stream factory for unit tests. */
   readonly connectTransport?: () => Promise<Duplex>;
 }
@@ -933,10 +935,14 @@ export class SbeOeClient {
   private readonly handshakeTimeoutMs: number;
   private readonly sessionId: Uint8Array;
   private readonly tlsOptions: tls.ConnectionOptions;
+  private readonly livenessTimeoutMs: number | undefined;
   private readonly connectTransport: (() => Promise<Duplex>) | undefined;
 
   private socket: Duplex | undefined;
   private closed = false;
+  private terminalError: Error | undefined;
+  private activeLivenessTimeoutMs: number | undefined;
+  private livenessTimer: ReturnType<typeof setTimeout> | undefined;
   private nextOutboundSeq = 1n;
   private readonly frameBuffer = new SofhFrameBuffer();
 
@@ -956,6 +962,15 @@ export class SbeOeClient {
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
     this.sessionId = options.sessionId ?? new Uint8Array(crypto.randomBytes(16));
     this.tlsOptions = options.tlsOptions ?? {};
+    if (
+      options.livenessTimeoutMs !== undefined &&
+      (!Number.isFinite(options.livenessTimeoutMs) || options.livenessTimeoutMs <= 0)
+    ) {
+      throw new SessionError(
+        `sbe-oe livenessTimeoutMs must be a positive finite number, got ${options.livenessTimeoutMs}`,
+      );
+    }
+    this.livenessTimeoutMs = options.livenessTimeoutMs;
     this.connectTransport = options.connectTransport;
   }
 
@@ -967,6 +982,10 @@ export class SbeOeClient {
       throw new SessionError("sbe-oe client is already connected");
     }
     this.closed = false;
+    this.terminalError = undefined;
+    this.clearLivenessTimer();
+    this.activeLivenessTimeoutMs = undefined;
+    this.queue.length = 0;
     this.nextOutboundSeq = 1n;
 
     const sock =
@@ -1012,12 +1031,17 @@ export class SbeOeClient {
     });
 
     sock.on("close", () => {
+      this.clearLivenessTimer();
       this.closed = true;
       this.socket = undefined;
       while (this.waiters.length > 0) {
         const w = this.waiters.shift();
         if (w !== undefined) {
-          w.resolve({ value: undefined, done: true });
+          if (this.terminalError !== undefined) {
+            w.reject(this.terminalError);
+          } else {
+            w.resolve({ value: undefined, done: true });
+          }
         }
       }
     });
@@ -1072,6 +1096,10 @@ export class SbeOeClient {
           settled = true;
           clearTimeout(timer);
           unsub();
+          const intervalMs =
+            m.keepaliveInterval > 0 ? m.keepaliveInterval : this.keepaliveIntervalMs;
+          this.activeLivenessTimeoutMs = this.livenessTimeoutMs ?? 3 * intervalMs;
+          this.resetLivenessTimer();
           resolve({
             sessionId: m.sessionId,
             serverFlow,
@@ -1170,6 +1198,9 @@ export class SbeOeClient {
   public events(): AsyncIterableIterator<SbeOeEvent> {
     const iterator: AsyncIterableIterator<SbeOeEvent> = {
       next: (): Promise<IteratorResult<SbeOeEvent>> => {
+        if (this.terminalError !== undefined) {
+          return Promise.reject(this.terminalError);
+        }
         const queued = this.queue.shift();
         if (queued !== undefined) {
           return Promise.resolve({ value: queued, done: false });
@@ -1189,6 +1220,7 @@ export class SbeOeClient {
   }
 
   public close(): void {
+    this.clearLivenessTimer();
     this.closed = true;
     if (this.socket !== undefined) {
       this.socket.end();
@@ -1198,6 +1230,9 @@ export class SbeOeClient {
   }
 
   private writePayload(payload: Uint8Array): void {
+    if (this.terminalError !== undefined) {
+      throw this.terminalError;
+    }
     if (this.socket === undefined || this.closed) {
       throw new SessionError("sbe-oe transport is not connected");
     }
@@ -1205,6 +1240,10 @@ export class SbeOeClient {
   }
 
   private dispatch(ev: SbeOeEvent): void {
+    if (this.terminalError !== undefined) {
+      return;
+    }
+    this.resetLivenessTimer();
     for (const listener of this.eventListeners) {
       listener(ev);
     }
@@ -1213,6 +1252,52 @@ export class SbeOeClient {
       waiter.resolve({ value: ev, done: false });
     } else {
       this.queue.push(ev);
+    }
+  }
+
+  private clearLivenessTimer(): void {
+    if (this.livenessTimer !== undefined) {
+      clearTimeout(this.livenessTimer);
+      this.livenessTimer = undefined;
+    }
+  }
+
+  private resetLivenessTimer(): void {
+    if (
+      this.closed ||
+      this.terminalError !== undefined ||
+      this.activeLivenessTimeoutMs === undefined
+    ) {
+      return;
+    }
+    this.clearLivenessTimer();
+    const timeoutMs = this.activeLivenessTimeoutMs;
+    const timer = setTimeout(() => {
+      this.abortHeartbeatTimeout(timeoutMs);
+    }, timeoutMs);
+    timer.unref();
+    this.livenessTimer = timer;
+  }
+
+  private abortHeartbeatTimeout(timeoutMs: number): void {
+    if (this.closed || this.terminalError !== undefined) {
+      return;
+    }
+    this.clearLivenessTimer();
+    const err = new HeartbeatTimeoutError("sbe-oe", timeoutMs);
+    this.terminalError = err;
+    this.closed = true;
+    this.emitError(err);
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters.shift();
+      if (waiter !== undefined) {
+        waiter.reject(err);
+      }
+    }
+    const sock = this.socket;
+    this.socket = undefined;
+    if (sock !== undefined) {
+      sock.destroy();
     }
   }
 
