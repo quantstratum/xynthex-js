@@ -4,8 +4,10 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
   CodecError,
+  EXEC_INST_LONG_LEG,
   EXEC_INST_POST_ONLY,
   EXEC_INST_REDUCE_ONLY,
+  EXEC_INST_SHORT_LEG,
   FIXP_SCHEMA_ID,
   FIXP_SCHEMA_VERSION,
   FixpFlowType,
@@ -29,10 +31,12 @@ import {
   SbeOeClient,
   SbeOeTemplate,
   SbeOrdType,
+  SbePositionSide,
   SbeScope,
   SbeSide,
   SbeTif,
   SbeTriggerOp,
+  SbeTriggerRejectReason,
   SbeTriggerSource,
   SessionError,
   SofhFrameBuffer,
@@ -67,12 +71,16 @@ import {
   encodeReplaceOrder,
   encodeReportReplayRequest,
   encodeSofhFrame,
+  encodeUtf8,
   establishmentRejectCodeName,
   negotiationRejectCodeName,
+  positionSideFromSbe,
+  positionSideToSbe,
   readDec128,
   readQuanta128,
   readSbeHeader,
   readTicks128,
+  sbeTriggerRejectReasonName,
   viewOf,
   writeDec128,
   writeFixedAscii,
@@ -80,6 +88,7 @@ import {
   writeQuanta128,
   writeSbeHeader,
   writeTicks128,
+  writeVarBytes,
 } from "../src/index.js";
 
 describe("SBE codec primitives & framing", () => {
@@ -375,9 +384,9 @@ describe("SBE-MD schema 22617 v4 templates & SbeMdClient", () => {
   });
 });
 
-describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
+describe("SBE-OE schema 22617 v5 templates & SbeOeClient", () => {
   it("encodes and decodes client order/trigger/mass-cancel templates (100..107) with exact block lengths", () => {
-    expect(SBE_APP_SCHEMA_VERSION).toBe(4);
+    expect(SBE_APP_SCHEMA_VERSION).toBe(5);
     const no = encodeNewOrder({
       clOrdId: 1001n,
       instrument: 1,
@@ -388,7 +397,7 @@ describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
       tif: SbeTif.Gtc,
     });
     expect(readSbeHeader(no).blockLength).toBe(40);
-    expect(readSbeHeader(no).version).toBe(4);
+    expect(readSbeHeader(no).version).toBe(5);
     expect(decodeSbeOeMessage(no)).toEqual({
       kind: "newOrder",
       clOrdId: 1001n,
@@ -454,7 +463,7 @@ describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
       blockLength: 7,
       templateId: SbeOeTemplate.MassCancel,
       schemaId: SBE_APP_SCHEMA_ID,
-      version: 4,
+      version: 5,
     });
     expect(decodeSbeOeMessage(mc)).toEqual({
       kind: "massCancel",
@@ -501,7 +510,7 @@ describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
       reduceOnly: true,
       oco: 0n,
     });
-    expect(readSbeHeader(trig).blockLength).toBe(66);
+    expect(readSbeHeader(trig).blockLength).toBe(67);
     expect(decodeSbeOeMessage(trig)).toEqual({
       kind: "placeTrigger",
       clOrdId: 2001n,
@@ -516,6 +525,7 @@ describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
       tif: SbeTif.Gtc,
       reduceOnly: true,
       oco: 0n,
+      positionSide: 0,
     });
 
     const cxlTrig = encodeCancelTrigger(2001n);
@@ -1045,5 +1055,254 @@ describe("SBE-OE schema 22617 v4 templates & SbeOeClient", () => {
         client.close();
       }
     }
+  });
+
+  it("encodes and decodes all SBE schema v5 hedge-mode fields and preserves v4 backward compatibility (#27)", () => {
+    expect(EXEC_INST_LONG_LEG).toBe(4);
+    expect(EXEC_INST_SHORT_LEG).toBe(8);
+    expect(positionSideToSbe(undefined)).toBe(0);
+    expect(positionSideToSbe("long")).toBe(1);
+    expect(positionSideToSbe("short")).toBe(2);
+    expect(positionSideFromSbe(0)).toBeUndefined();
+    expect(positionSideFromSbe(1)).toBe("long");
+    expect(positionSideFromSbe(2)).toBe("short");
+    expect(SbeTriggerRejectReason.PositionSide).toBe(8);
+    expect(sbeTriggerRejectReasonName(8)).toBe("PositionSide");
+
+    // 101 NewOrder: execInst bits 4 (long) and 8 (short)
+    const longOrder = encodeNewOrder({
+      clOrdId: 10n,
+      instrument: 2,
+      side: SbeSide.Buy,
+      qty: 5n,
+      ordType: SbeOrdType.Limit,
+      price: 10000n,
+      tif: SbeTif.Gtc,
+      execInst: EXEC_INST_POST_ONLY,
+      positionSide: "long",
+    });
+    expect(decodeSbeOeMessage(longOrder)).toMatchObject({
+      kind: "newOrder",
+      execInst: EXEC_INST_POST_ONLY | EXEC_INST_LONG_LEG,
+    });
+
+    const shortOrder = encodeNewOrder({
+      clOrdId: 11n,
+      instrument: 2,
+      side: SbeSide.Sell,
+      qty: 3n,
+      ordType: SbeOrdType.Market,
+      price: 0n,
+      tif: SbeTif.Ioc,
+      positionSide: "short",
+    });
+    expect(decodeSbeOeMessage(shortOrder)).toMatchObject({
+      kind: "newOrder",
+      execInst: EXEC_INST_SHORT_LEG,
+    });
+
+    // 105 PlaceTrigger: v5 (67 bytes, positionSide @66) and v4 (66 bytes -> positionSide=0)
+    const trigV5 = encodePlaceTrigger({
+      clOrdId: 20n,
+      instrument: 2,
+      side: SbeSide.Sell,
+      qty: 5n,
+      source: SbeTriggerSource.Mark,
+      op: SbeTriggerOp.AtOrBelow,
+      level: 9500n,
+      ordType: SbeOrdType.Market,
+      price: 0n,
+      tif: SbeTif.Gtc,
+      reduceOnly: true,
+      oco: 0n,
+      positionSide: SbePositionSide.Long,
+    });
+    expect(readSbeHeader(trigV5).blockLength).toBe(67);
+    expect(decodeSbeOeMessage(trigV5)).toMatchObject({
+      kind: "placeTrigger",
+      positionSide: SbePositionSide.Long,
+    });
+
+    const trigV4 = new Uint8Array(SBE_HEADER_LENGTH + 66);
+    writeSbeHeader(trigV4, 0, {
+      blockLength: 66,
+      templateId: SbeOeTemplate.PlaceTrigger,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 4,
+    });
+    trigV4.set(trigV5.subarray(SBE_HEADER_LENGTH, SBE_HEADER_LENGTH + 66), SBE_HEADER_LENGTH);
+    expect(decodeSbeOeMessage(trigV4)).toMatchObject({ kind: "placeTrigger", positionSide: 0 });
+
+    const b = SBE_HEADER_LENGTH;
+
+    // 111 OrderAccepted: v5 (116, @115) and v4 (115)
+    const accV5 = new Uint8Array(b + 116);
+    writeSbeHeader(accV5, 0, {
+      blockLength: 116,
+      templateId: SbeOeTemplate.OrderAccepted,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(accV5).setUint8(b + 115, SbePositionSide.Long);
+    expect(decodeSbeOeMessage(accV5)).toMatchObject({ kind: "orderAccepted", positionSide: 1 });
+
+    const accV4 = new Uint8Array(b + 115);
+    writeSbeHeader(accV4, 0, {
+      blockLength: 115,
+      templateId: SbeOeTemplate.OrderAccepted,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 4,
+    });
+    expect(decodeSbeOeMessage(accV4)).toMatchObject({ kind: "orderAccepted", positionSide: 0 });
+
+    // 112 OrderRejected: CRITICAL v5 (blockLength 104, positionSide @103, text @104)
+    // vs v4 (blockLength 103, positionSide 0, text @103)
+    const rejTextBytes = encodeUtf8("PositionSide");
+    const rejV5 = new Uint8Array(b + 104 + 2 + rejTextBytes.byteLength);
+    writeSbeHeader(rejV5, 0, {
+      blockLength: 104,
+      templateId: SbeOeTemplate.OrderRejected,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(rejV5).setUint16(b + 99, ReasonCode.PositionSide, true);
+    viewOf(rejV5).setUint8(b + 103, SbePositionSide.Short);
+    writeVarBytes(rejV5, b + 104, rejTextBytes, SbeOeTemplate.OrderRejected);
+    expect(decodeSbeOeMessage(rejV5)).toMatchObject({
+      kind: "orderRejected",
+      reason: ReasonCode.PositionSide,
+      positionSide: SbePositionSide.Short,
+      text: "PositionSide",
+    });
+
+    const v4TextBytes = encodeUtf8("InsufficientLiquidity");
+    const rejV4 = new Uint8Array(b + 103 + 2 + v4TextBytes.byteLength);
+    writeSbeHeader(rejV4, 0, {
+      blockLength: 103,
+      templateId: SbeOeTemplate.OrderRejected,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 4,
+    });
+    viewOf(rejV4).setUint16(b + 99, ReasonCode.BookRefused, true);
+    writeVarBytes(rejV4, b + 103, v4TextBytes, SbeOeTemplate.OrderRejected);
+    expect(decodeSbeOeMessage(rejV4)).toMatchObject({
+      kind: "orderRejected",
+      reason: ReasonCode.BookRefused,
+      positionSide: 0,
+      text: "InsufficientLiquidity",
+    });
+
+    // 113 Fill: v5 (137, @136) and v4 (136)
+    const fillV5 = new Uint8Array(b + 137);
+    writeSbeHeader(fillV5, 0, {
+      blockLength: 137,
+      templateId: SbeOeTemplate.Fill,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(fillV5).setUint8(b + 136, SbePositionSide.Short);
+    expect(decodeSbeOeMessage(fillV5)).toMatchObject({ kind: "fill", positionSide: 2 });
+
+    // 114 OrderDone: v5 (102: reqRef @89, reqSession @97, positionSide @101) and v4 (89)
+    const doneV5 = new Uint8Array(b + 102);
+    writeSbeHeader(doneV5, 0, {
+      blockLength: 102,
+      templateId: SbeOeTemplate.OrderDone,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    const dv5 = viewOf(doneV5);
+    dv5.setUint8(b + 87, 1); // Cancelled
+    dv5.setUint8(b + 88, SbeCancelReason.Requested);
+    dv5.setBigUint64(b + 89, 777n, true);
+    dv5.setUint32(b + 97, 9, true);
+    dv5.setUint8(b + 101, SbePositionSide.Long);
+    expect(decodeSbeOeMessage(doneV5)).toMatchObject({
+      kind: "orderDone",
+      terminal: 1,
+      cancelReason: SbeCancelReason.Requested,
+      reqRef: 777n,
+      reqSession: 9,
+      positionSide: 1,
+    });
+
+    const doneV4 = new Uint8Array(b + 89);
+    writeSbeHeader(doneV4, 0, {
+      blockLength: 89,
+      templateId: SbeOeTemplate.OrderDone,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 4,
+    });
+    expect(decodeSbeOeMessage(doneV4)).toMatchObject({
+      kind: "orderDone",
+      reqRef: 0n,
+      reqSession: 0,
+      positionSide: 0,
+    });
+
+    // 115 OrderReplaced (124, @123), 116 ReplaceRejected (104, @103), 117 CancelRejected (102, @101)
+    const repV5 = new Uint8Array(b + 124);
+    writeSbeHeader(repV5, 0, {
+      blockLength: 124,
+      templateId: SbeOeTemplate.OrderReplaced,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(repV5).setUint8(b + 123, SbePositionSide.Long);
+    expect(decodeSbeOeMessage(repV5)).toMatchObject({ kind: "orderReplaced", positionSide: 1 });
+
+    const repRejV5 = new Uint8Array(b + 104);
+    writeSbeHeader(repRejV5, 0, {
+      blockLength: 104,
+      templateId: SbeOeTemplate.ReplaceRejected,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(repRejV5).setUint8(b + 103, SbePositionSide.Short);
+    expect(decodeSbeOeMessage(repRejV5)).toMatchObject({ kind: "replaceRejected", positionSide: 2 });
+
+    const cxlRejV5 = new Uint8Array(b + 102);
+    writeSbeHeader(cxlRejV5, 0, {
+      blockLength: 102,
+      templateId: SbeOeTemplate.CancelRejected,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(cxlRejV5).setUint8(b + 101, SbePositionSide.Long);
+    expect(decodeSbeOeMessage(cxlRejV5)).toMatchObject({ kind: "cancelRejected", positionSide: 1 });
+
+    // 122 AdlClose (72, @71), 125 TriggerAccepted (120, @119), 126 TriggerRejected (reason 8)
+    const adlV5 = new Uint8Array(b + 72);
+    writeSbeHeader(adlV5, 0, {
+      blockLength: 72,
+      templateId: SbeOeTemplate.AdlClose,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(adlV5).setUint8(b + 71, SbePositionSide.Short);
+    expect(decodeSbeOeMessage(adlV5)).toMatchObject({ kind: "adlClose", positionSide: 2 });
+
+    const trigAccV5 = new Uint8Array(b + 120);
+    writeSbeHeader(trigAccV5, 0, {
+      blockLength: 120,
+      templateId: SbeOeTemplate.TriggerAccepted,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(trigAccV5).setUint8(b + 119, SbePositionSide.Long);
+    expect(decodeSbeOeMessage(trigAccV5)).toMatchObject({ kind: "triggerAccepted", positionSide: 1 });
+
+    const trigRejV5 = new Uint8Array(b + 54);
+    writeSbeHeader(trigRejV5, 0, {
+      blockLength: 54,
+      templateId: SbeOeTemplate.TriggerRejected,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(trigRejV5).setUint8(b + 53, SbeTriggerRejectReason.PositionSide);
+    expect(decodeSbeOeMessage(trigRejV5)).toMatchObject({
+      kind: "triggerRejected",
+      reason: SbeTriggerRejectReason.PositionSide,
+    });
   });
 });

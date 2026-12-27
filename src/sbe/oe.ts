@@ -9,15 +9,23 @@ import type {
   FixpFlowTypeValue,
   MassCancelScopeValue,
   MassCancelSideValue,
+  PositionSide,
   SbeCancelByValue,
   SbeCodValue,
   SbeOrdTypeValue,
+  SbePositionSideValue,
   SbeSideValue,
   SbeTifValue,
   SbeTriggerOpValue,
   SbeTriggerSourceValue,
 } from "../types.js";
-import { FixpFlowType, MassCancelSide, SbeCod } from "../types.js";
+import {
+  EXEC_INST_LONG_LEG,
+  EXEC_INST_SHORT_LEG,
+  FixpFlowType,
+  MassCancelSide,
+  SbeCod,
+} from "../types.js";
 import {
   FIXP_SCHEMA_ID,
   SBE_APP_SCHEMA_ID,
@@ -36,6 +44,7 @@ import {
   writeSbeHeader,
   writeTicks128,
   writeVarBytes,
+  type SbeHeader,
 } from "./codec.js";
 import {
   decodeFixpMessage,
@@ -193,6 +202,7 @@ export type SbeOeMessage =
       readonly tif: number;
       readonly reduceOnly: boolean;
       readonly oco: bigint;
+      readonly positionSide: number;
     }
   | { readonly kind: "cancelTrigger"; readonly clOrdId: bigint }
   | {
@@ -215,6 +225,7 @@ export type SbeOeMessage =
       readonly reqRef: bigint;
       readonly reqSession: number;
       readonly limit: bigint;
+      readonly positionSide: number;
     })
   | (SbeOrderHeader & {
       readonly kind: "orderRejected";
@@ -222,6 +233,7 @@ export type SbeOeMessage =
       readonly reqSession: number;
       readonly reason: number;
       readonly subCode: number;
+      readonly positionSide: number;
       readonly text: string;
     })
   | (SbeOrderHeader & {
@@ -231,11 +243,15 @@ export type SbeOeMessage =
       readonly price: bigint;
       readonly qty: bigint;
       readonly fee: bigint;
+      readonly positionSide: number;
     })
   | (SbeOrderHeader & {
       readonly kind: "orderDone";
       readonly terminal: number;
       readonly cancelReason: number;
+      readonly reqRef: bigint;
+      readonly reqSession: number;
+      readonly positionSide: number;
     })
   | (SbeOrderHeader & {
       readonly kind: "orderReplaced";
@@ -243,6 +259,7 @@ export type SbeOeMessage =
       readonly reqSession: number;
       readonly price: bigint;
       readonly qty: bigint;
+      readonly positionSide: number;
     })
   | (SbeOrderHeader & {
       readonly kind: "replaceRejected";
@@ -250,12 +267,14 @@ export type SbeOeMessage =
       readonly reqSession: number;
       readonly reason: number;
       readonly subCode: number;
+      readonly positionSide: number;
     })
   | (SbeOrderHeader & {
       readonly kind: "cancelRejected";
       readonly reqRef: bigint;
       readonly reqSession: number;
       readonly reason: number;
+      readonly positionSide: number;
     })
   | {
       readonly kind: "edgeReject";
@@ -281,6 +300,7 @@ export type SbeOeMessage =
       readonly position: bigint;
       readonly cash: bigint;
       readonly atMark: boolean;
+      readonly positionSide: number;
     })
   | (SbeReportHeader & {
       readonly kind: "liquidationStatus";
@@ -305,6 +325,7 @@ export type SbeOeMessage =
       readonly tif: number;
       readonly reduceOnly: boolean;
       readonly oco: bigint;
+      readonly positionSide: number;
     })
   | (SbeReportHeader & {
       readonly kind: "triggerRejected";
@@ -384,12 +405,20 @@ export interface SbeNewOrderParams {
   readonly price: bigint;
   readonly tif: SbeTifValue;
   readonly execInst?: number;
+  /** Optional hedge-mode leg (`long` sets bit 2 / `0x04`, `short` sets bit 3 / `0x08` in `execInst`). */
+  readonly positionSide?: PositionSide;
 }
 
 export function encodeNewOrder(params: SbeNewOrderParams): Uint8Array {
   const buf = allocOe(40, SbeOeTemplate.NewOrder);
   const view = viewOf(buf);
   const base = SBE_HEADER_LENGTH;
+  let execInst = params.execInst ?? 0;
+  if (params.positionSide === "long") {
+    execInst |= EXEC_INST_LONG_LEG;
+  } else if (params.positionSide === "short") {
+    execInst |= EXEC_INST_SHORT_LEG;
+  }
   view.setBigUint64(base, params.clOrdId, true);
   view.setUint32(base + 8, params.instrument, true);
   view.setUint8(base + 12, params.side);
@@ -397,7 +426,7 @@ export function encodeNewOrder(params: SbeNewOrderParams): Uint8Array {
   view.setUint8(base + 21, params.ordType);
   writeTicks128(buf, base + 22, params.price, SbeOeTemplate.NewOrder);
   view.setUint8(base + 38, params.tif);
-  view.setUint8(base + 39, params.execInst ?? 0);
+  view.setUint8(base + 39, execInst);
   return buf;
 }
 
@@ -457,10 +486,12 @@ export interface SbePlaceTriggerParams {
   readonly reduceOnly: boolean;
   /** Shared OCO group identifier (`0n` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco: bigint;
+  /** Hedge-mode leg (`0 = none`, `1 = long`, `2 = short`; default `0`). */
+  readonly positionSide?: SbePositionSideValue;
 }
 
 export function encodePlaceTrigger(params: SbePlaceTriggerParams): Uint8Array {
-  const buf = allocOe(66, SbeOeTemplate.PlaceTrigger);
+  const buf = allocOe(67, SbeOeTemplate.PlaceTrigger);
   const view = viewOf(buf);
   const base = SBE_HEADER_LENGTH;
   view.setBigUint64(base, params.clOrdId, true);
@@ -475,6 +506,7 @@ export function encodePlaceTrigger(params: SbePlaceTriggerParams): Uint8Array {
   view.setUint8(base + 56, params.tif);
   view.setUint8(base + 57, params.reduceOnly ? 1 : 0);
   view.setBigUint64(base + 58, params.oco, true);
+  view.setUint8(base + 66, params.positionSide ?? 0);
   return buf;
 }
 
@@ -532,8 +564,12 @@ function readOrdHdr(buf: Uint8Array, base: number, templateId: number): SbeOrder
   };
 }
 
+function hasV5Field(hdr: SbeHeader, endOffset: number): boolean {
+  return hdr.version >= 5 && hdr.blockLength >= endOffset;
+}
+
 /**
- * Decode an SBE-OE application message (Schema `22617`, Version `4`, Templates `100`..`130`).
+ * Decode an SBE-OE application message (Schema `22617`, Version `5`, backward-compatible with v4, Templates `100`..`130`).
  */
 export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
   const hdr = readSbeHeader(buf, 0);
@@ -615,6 +651,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         tif: view.getUint8(base + 56),
         reduceOnly: view.getUint8(base + 57) !== 0,
         oco: view.getBigUint64(base + 58, true),
+        positionSide: hasV5Field(hdr, 67) ? view.getUint8(base + 66) : 0,
       };
     }
     case SbeOeTemplate.CancelTrigger: {
@@ -651,11 +688,13 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         reqRef: view.getBigUint64(base + 87, true),
         reqSession: view.getUint32(base + 95, true),
         limit: readTicks128(buf, base + 99, hdr.templateId),
+        positionSide: hasV5Field(hdr, 116) ? view.getUint8(base + 115) : 0,
       };
     }
     case SbeOeTemplate.OrderRejected: {
       ensureBounds(buf, base, 103, hdr.templateId);
       const ord = readOrdHdr(buf, base, hdr.templateId);
+      const positionSide = hasV5Field(hdr, 104) ? view.getUint8(base + 103) : 0;
       const { value: text } = readVarString(buf, tail, hdr.templateId);
       return {
         ...ord,
@@ -664,6 +703,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         reqSession: view.getUint32(base + 95, true),
         reason: view.getUint16(base + 99, true),
         subCode: view.getUint16(base + 101, true),
+        positionSide,
         text,
       };
     }
@@ -678,6 +718,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         price: readTicks128(buf, base + 96, hdr.templateId),
         qty: view.getBigUint64(base + 112, true),
         fee: readQuanta128(buf, base + 120, hdr.templateId),
+        positionSide: hasV5Field(hdr, 137) ? view.getUint8(base + 136) : 0,
       };
     }
     case SbeOeTemplate.OrderDone: {
@@ -688,6 +729,9 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         kind: "orderDone",
         terminal: view.getUint8(base + 87),
         cancelReason: view.getUint8(base + 88),
+        reqRef: hasV5Field(hdr, 97) ? view.getBigUint64(base + 89, true) : 0n,
+        reqSession: hasV5Field(hdr, 101) ? view.getUint32(base + 97, true) : 0,
+        positionSide: hasV5Field(hdr, 102) ? view.getUint8(base + 101) : 0,
       };
     }
     case SbeOeTemplate.OrderReplaced: {
@@ -700,6 +744,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         reqSession: view.getUint32(base + 95, true),
         price: readTicks128(buf, base + 99, hdr.templateId),
         qty: view.getBigUint64(base + 115, true),
+        positionSide: hasV5Field(hdr, 124) ? view.getUint8(base + 123) : 0,
       };
     }
     case SbeOeTemplate.ReplaceRejected: {
@@ -712,6 +757,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         reqSession: view.getUint32(base + 95, true),
         reason: view.getUint16(base + 99, true),
         subCode: view.getUint16(base + 101, true),
+        positionSide: hasV5Field(hdr, 104) ? view.getUint8(base + 103) : 0,
       };
     }
     case SbeOeTemplate.CancelRejected: {
@@ -723,6 +769,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         reqRef: view.getBigUint64(base + 87, true),
         reqSession: view.getUint32(base + 95, true),
         reason: view.getUint16(base + 99, true),
+        positionSide: hasV5Field(hdr, 102) ? view.getUint8(base + 101) : 0,
       };
     }
     case SbeOeTemplate.EdgeReject: {
@@ -772,6 +819,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         position: view.getBigInt64(base + 46, true),
         cash: readQuanta128(buf, base + 54, hdr.templateId),
         atMark: view.getUint8(base + 70) !== 0,
+        positionSide: hasV5Field(hdr, 72) ? view.getUint8(base + 71) : 0,
       };
     }
     case SbeOeTemplate.LiquidationStatus: {
@@ -809,6 +857,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         tif: view.getUint8(base + 109),
         reduceOnly: view.getUint8(base + 110) !== 0,
         oco: view.getBigUint64(base + 111, true),
+        positionSide: hasV5Field(hdr, 120) ? view.getUint8(base + 119) : 0,
       };
     }
     case SbeOeTemplate.TriggerRejected: {

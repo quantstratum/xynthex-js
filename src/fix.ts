@@ -3,7 +3,12 @@
 import * as tls from "node:tls";
 import type { Duplex } from "node:stream";
 import { HeartbeatTimeoutError, ProtocolError, SessionError } from "./errors.js";
-import type { BigIntInput } from "./types.js";
+import {
+  positionSideFromFixEffect,
+  positionSideToFixEffect,
+  type BigIntInput,
+  type PositionSide,
+} from "./types.js";
 
 export const FIX_BEGIN_STRING = "FIX.4.4";
 export const FIX_SOH = "\x01";
@@ -114,6 +119,8 @@ export type ParsedFixMessage =
       readonly symbol: string | undefined;
       readonly securityId: string | undefined;
       readonly side: string | undefined;
+      readonly positionEffect: string | undefined;
+      readonly positionSide: PositionSide | undefined;
       readonly orderQty: string | undefined;
       readonly price: string | undefined;
       readonly lastQty: string | undefined;
@@ -569,7 +576,9 @@ export function parseFixMessage(msg: FixMessage): ParsedFixMessage {
         newSeqNo: parseOptionalInt(msg.get(36)),
         gapFillFlag: msg.get(123) === "Y",
       };
-    case "8":
+    case "8": {
+      const side = msg.get(54);
+      const positionEffect = msg.get(77);
       return {
         kind: "executionReport",
         raw: msg,
@@ -580,7 +589,9 @@ export function parseFixMessage(msg: FixMessage): ParsedFixMessage {
         ordStatus: msg.get(39),
         symbol: msg.get(55),
         securityId: msg.get(48),
-        side: msg.get(54),
+        side,
+        positionEffect,
+        positionSide: positionSideFromFixEffect(side, positionEffect),
         orderQty: msg.get(38),
         price: msg.get(44),
         lastQty: msg.get(32),
@@ -590,6 +601,7 @@ export function parseFixMessage(msg: FixMessage): ParsedFixMessage {
         ocoGroup: msg.get(20021),
         text: msg.get(58),
       };
+    }
     case "r":
       return {
         kind: "orderMassCancelReport",
@@ -754,6 +766,8 @@ export interface FixNewOrderParams {
   readonly symbol?: string;
   readonly securityId?: number;
   readonly side: "1" | "2";
+  /** Hedge-mode leg (`long` or `short`); emitted as `PositionEffect (77)` (`O`/`C`), omitted when absent. */
+  readonly positionSide?: PositionSide;
   readonly orderQty: BigIntInput;
   readonly ordType: "1" | "2" | "3" | "4" | "J";
   readonly price?: string;
@@ -792,6 +806,8 @@ export interface FixReplaceOrderParams {
   readonly clOrdId: BigIntInput;
   readonly origClOrdId: BigIntInput;
   readonly side: "1" | "2";
+  /** Hedge-mode leg (`long` or `short`); emitted as `PositionEffect (77)` (`O`/`C`), omitted when absent. */
+  readonly positionSide?: PositionSide;
   readonly orderQty: BigIntInput;
   readonly price: string;
   readonly symbol?: string;
@@ -1045,8 +1061,11 @@ export class FixClient {
       fields.push({ tag: 48, value: String(params.securityId) });
       fields.push({ tag: 22, value: "8" });
     }
+    fields.push({ tag: 54, value: params.side });
+    if (params.positionSide !== undefined) {
+      fields.push({ tag: 77, value: positionSideToFixEffect(params.side, params.positionSide) });
+    }
     fields.push(
-      { tag: 54, value: params.side },
       { tag: 60, value: params.transactTime ?? formatFixTimestamp() },
       { tag: 38, value: toIntStr(params.orderQty) },
       { tag: 40, value: params.ordType },

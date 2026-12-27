@@ -7,6 +7,7 @@ import {
   ReasonCode,
   RestClient,
   XYNTHEX_SERVER_VERSION,
+  positionModeRejectReason,
   reasonCodeName,
 } from "../src/index.js";
 
@@ -162,8 +163,8 @@ describe("RestClient", () => {
     await expect(client.status()).rejects.toBeInstanceOf(ProtocolError);
   });
 
-  it("maps all 35 unified S1 reason codes", () => {
-    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.62");
+  it("maps all 36 unified S1 reason codes", () => {
+    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.76");
     expect(reasonCodeName(ReasonCode.UnknownInstrument)).toBe("UnknownInstrument");
     expect(reasonCodeName(ReasonCode.InsufficientCollateral)).toBe("InsufficientCollateral");
     expect(reasonCodeName(ReasonCode.ReduceOnly)).toBe("ReduceOnly");
@@ -171,7 +172,9 @@ describe("RestClient", () => {
     expect(reasonCodeName(ReasonCode.ReduceOnlyWouldIncrease)).toBe("ReduceOnlyWouldIncrease");
     expect(ReasonCode.UnknownPosition).toBe(34);
     expect(reasonCodeName(ReasonCode.UnknownPosition)).toBe("UnknownPosition");
-    expect(reasonCodeName(35)).toBeUndefined();
+    expect(ReasonCode.PositionSide).toBe(35);
+    expect(reasonCodeName(ReasonCode.PositionSide)).toBe("PositionSide");
+    expect(reasonCodeName(36)).toBeUndefined();
   });
 
   it("supports v1.1.4 REST order entry, trigger, fill, and session endpoints", async () => {
@@ -941,5 +944,129 @@ describe("RestClient", () => {
         e.subCode === undefined &&
         e.message === "rest status 404 for /api/v1/instruments/999: UnknownInstrument:999",
     );
+  });
+
+  it("supports hedge mode position-mode routes, 409 reject reasons, and positionSide fields (#27)", async () => {
+    let mode: "oneWay" | "hedge" = "oneWay";
+    let conflictReason: string | undefined;
+
+    const mock = createMockFetch((url, _headers, method, body) => {
+      if (method === "GET" && url.endsWith("/api/v1/account/position-mode")) {
+        return { status: 200, body: JSON.stringify({ mode }) };
+      }
+      if (method === "PUT" && url.endsWith("/api/v1/account/position-mode")) {
+        if (conflictReason !== undefined) {
+          return { status: 409, body: JSON.stringify({ reason: conflictReason }) };
+        }
+        const parsed = JSON.parse(body ?? "{}") as { mode: "oneWay" | "hedge" };
+        mode = parsed.mode;
+        return { status: 200, body: JSON.stringify({ mode }) };
+      }
+      if (method === "POST" && url.endsWith("/api/v1/orders")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            outcome: "accepted",
+            orderId: "7001",
+            clOrdId: "501",
+            positionSide: "short",
+            status: "filled",
+            reports: [],
+          }),
+        };
+      }
+      if (method === "POST" && url.endsWith("/api/v1/triggers")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            outcome: "accepted",
+            triggerId: "8001",
+            clOrdId: "502",
+            positionSide: "long",
+            reports: [],
+          }),
+        };
+      }
+      if (method === "GET" && url.endsWith("/api/v1/account")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            seq: "100",
+            t: "1800000000000000000",
+            positionMode: mode,
+            positionCount: 2,
+            collateral: null,
+            liquidation: null,
+            settled: [
+              {
+                seq: "99",
+                t: "1800000000000000000",
+                instrument: 4,
+                positionSide: "long",
+                lots: "2",
+                price: "100.00",
+                cash: "5000",
+              },
+            ],
+          }),
+        };
+      }
+      return { status: 404, body: JSON.stringify({ reason: "NotFound" }) };
+    });
+
+    const client = new RestClient({ baseUrl: "https://example.test", token: "tok", fetch: mock.fetch });
+
+    expect(await client.getPositionMode()).toEqual({ mode: "oneWay" });
+    expect(await client.setPositionMode("hedge")).toEqual({ mode: "hedge" });
+    expect(await client.getPositionMode()).toEqual({ mode: "hedge" });
+
+    for (const reason of ["OpenPosition", "LiveOrder", "OpenTrigger", "UnknownAccount"] as const) {
+      conflictReason = reason;
+      let caught: unknown;
+      try {
+        await client.setPositionMode("oneWay");
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ApiError);
+      expect(positionModeRejectReason(caught)).toBe(reason);
+    }
+    conflictReason = undefined;
+    expect(positionModeRejectReason(new Error("other"))).toBeUndefined();
+    expect(
+      positionModeRejectReason(new ApiError("bad", 400, "/api/v1/account/position-mode", "Unsupported")),
+    ).toBeUndefined();
+
+    const ord = await client.placeOrder({
+      clOrdId: 501n,
+      symbol: "XYZ-PERP",
+      side: "sell",
+      qty: 1n,
+      ordType: "market",
+      positionSide: "short",
+    });
+    expect(ord.positionSide).toBe("short");
+    const ordReq = mock.requests.find((r) => r.method === "POST" && r.url.endsWith("/api/v1/orders"));
+    expect(JSON.parse(ordReq?.body ?? "{}")).toMatchObject({ positionSide: "short" });
+
+    const trig = await client.placeTrigger({
+      clOrdId: 502n,
+      instrument: 2,
+      side: "sell",
+      qty: 1n,
+      source: "mark",
+      op: "atOrBelow",
+      level: 9500n,
+      ordType: "market",
+      reduceOnly: true,
+      positionSide: "long",
+    });
+    expect(trig.positionSide).toBe("long");
+    const trigReq = mock.requests.find((r) => r.method === "POST" && r.url.endsWith("/api/v1/triggers"));
+    expect(JSON.parse(trigReq?.body ?? "{}")).toMatchObject({ positionSide: "long" });
+
+    const acct = await client.account();
+    expect(acct.positionMode).toBe("hedge");
+    expect(acct.settled[0]?.positionSide).toBe("long");
   });
 });

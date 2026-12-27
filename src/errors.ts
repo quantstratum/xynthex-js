@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import { isPositionModeRejectReason, type PositionModeRejectReason } from "./types.js";
+
 /**
  * Base error class for all errors thrown by `@quantstratum/xynthex`.
  */
@@ -53,6 +55,18 @@ export class ApiError extends XynthexError {
     this.text = options?.text;
     this.subCode = options?.subCode;
   }
+}
+
+/**
+ * Extract a typed {@link PositionModeRejectReason} from a `409 Conflict` {@link ApiError}
+ * returned by `PUT /api/v1/account/position-mode`, or `undefined` otherwise.
+ */
+export function positionModeRejectReason(err: unknown): PositionModeRejectReason | undefined {
+  if (!(err instanceof ApiError) || err.status !== 409 || err.reason === undefined) {
+    return undefined;
+  }
+  const base = err.reason.split(":")[0];
+  return isPositionModeRejectReason(base) ? base : undefined;
 }
 
 /**

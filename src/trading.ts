@@ -9,6 +9,7 @@ import type {
   OpenOrder,
   OrderAnswer,
   PlaceTriggerBody,
+  PositionSide,
   PositionsAnswer,
   WsOrdType,
   WsServerFrame,
@@ -34,6 +35,23 @@ export type CloseSkipReason =
 export interface PositionInput {
   readonly instrument: number;
   readonly lots: bigint | string;
+  readonly positionId?: string;
+  readonly positionSide?: PositionSide;
+}
+
+/**
+ * Canonical lookup key for a position: `positionId` when present, otherwise
+ * `"<instrument>:<positionSide>"` in hedge mode or `"<instrument>"` in one-way mode.
+ */
+export function positionKey(
+  position: Pick<PositionInput, "instrument" | "positionId" | "positionSide">,
+): string {
+  if (position.positionId !== undefined && position.positionId.length > 0) {
+    return position.positionId;
+  }
+  return position.positionSide !== undefined
+    ? `${position.instrument}:${position.positionSide}`
+    : String(position.instrument);
 }
 
 /** Minimal instrument metadata shape accepted by close planners (compatible with `InstrumentDefinition`). */
@@ -51,6 +69,7 @@ export interface CloseOrderTicket {
   readonly side: WsSide;
   readonly qty: bigint;
   readonly reduceOnly: true;
+  readonly positionSide?: PositionSide;
 }
 
 /** Position skipped by close planning with structured reason and human-readable detail. */
@@ -60,6 +79,7 @@ export interface SkippedPosition {
   readonly lots: bigint;
   readonly reason: CloseSkipReason;
   readonly detail: string;
+  readonly positionSide?: PositionSide;
 }
 
 /** Output of {@link planClosePosition}. */
@@ -77,6 +97,7 @@ export interface CloseAllPlan {
 /** Options for {@link planCloseAll}. */
 export interface PlanCloseAllOptions {
   readonly instrumentFilter?: number;
+  readonly positionSide?: PositionSide;
   readonly splitOversize?: boolean;
 }
 
@@ -92,12 +113,14 @@ export interface TriggerTicket {
   readonly price: bigint;
   readonly tif: WsTriggerTif;
   readonly reduceOnly: boolean;
+  readonly positionSide?: PositionSide;
 }
 
 /** Input parameters for {@link buildTpSlTickets} and `placeTpSl`. */
 export interface TpSlRequest {
   readonly instrument: number;
   readonly positionLots: bigint | string;
+  readonly positionSide?: PositionSide;
   readonly tpLevel?: bigint | string;
   readonly slLevel?: bigint | string;
   readonly source?: WsTriggerSource;
@@ -233,6 +256,8 @@ export interface RestTradingOptions {
 /** Options for {@link RestTrading.closePosition}. */
 export interface RestClosePositionOptions {
   readonly splitOversize?: boolean;
+  readonly positionSide?: PositionSide;
+  readonly positionId?: string;
   readonly position?: PositionInput;
   readonly instrumentMeta?: InstrumentMetaInput;
 }
@@ -240,6 +265,7 @@ export interface RestClosePositionOptions {
 /** Options for {@link RestTrading.closeAllPositions}. */
 export interface RestCloseAllOptions {
   readonly instrumentFilter?: number;
+  readonly positionSide?: PositionSide;
   readonly splitOversize?: boolean;
   readonly positions?: readonly PositionInput[];
   readonly instruments?: ReadonlyMap<number, InstrumentMetaInput> | readonly InstrumentMetaInput[];
@@ -271,6 +297,7 @@ export interface WsClosePositionOptions {
 /** Options for {@link WsTrading.closeAllPositions}. */
 export interface WsCloseAllOptions {
   readonly instrumentFilter?: number;
+  readonly positionSide?: PositionSide;
   readonly splitOversize?: boolean;
 }
 
@@ -415,12 +442,15 @@ function assertAllowedKeys(
 
 const REST_CLOSE_POSITION_KEYS: ReadonlySet<string> = new Set([
   "splitOversize",
+  "positionSide",
+  "positionId",
   "position",
   "instrumentMeta",
 ]);
 
 const REST_CLOSE_ALL_KEYS: ReadonlySet<string> = new Set([
   "instrumentFilter",
+  "positionSide",
   "splitOversize",
   "positions",
   "instruments",
@@ -436,6 +466,7 @@ const WS_CLOSE_POSITION_KEYS: ReadonlySet<string> = new Set(["splitOversize"]);
 
 const WS_CLOSE_ALL_KEYS: ReadonlySet<string> = new Set([
   "instrumentFilter",
+  "positionSide",
   "splitOversize",
 ]);
 
@@ -470,6 +501,9 @@ export function planClosePosition(
   splitOversize = false,
 ): ClosePositionPlan {
   const lots = parseSignedBigInt(position.lots, "lots");
+  const legField =
+    position.positionSide !== undefined ? { positionSide: position.positionSide } : {};
+
   if (lots === 0n) {
     return {
       tickets: [],
@@ -479,6 +513,7 @@ export function planClosePosition(
         lots,
         reason: "FlatPosition",
         detail: "position is flat",
+        ...legField,
       },
     };
   }
@@ -492,6 +527,7 @@ export function planClosePosition(
         lots,
         reason: "UnknownInstrument",
         detail: "instrument metadata not found",
+        ...legField,
       },
     };
   }
@@ -505,6 +541,7 @@ export function planClosePosition(
         lots,
         reason: "SpotInstrument",
         detail: "spot instruments are excluded from position close",
+        ...legField,
       },
     };
   }
@@ -523,6 +560,7 @@ export function planClosePosition(
           lots,
           reason: "ExceedsMaxQty",
           detail: "position exceeds max order size; close from ticket or enable splitOversize",
+          ...legField,
         },
       };
     }
@@ -536,6 +574,7 @@ export function planClosePosition(
         side,
         qty: chunk,
         reduceOnly: true,
+        ...legField,
       });
       remaining -= chunk;
     }
@@ -549,6 +588,7 @@ export function planClosePosition(
         side,
         qty: size,
         reduceOnly: true,
+        ...legField,
       },
     ],
     skipped: undefined,
@@ -566,12 +606,16 @@ export function planCloseAll(
   const metaMap = toInstrumentMap(instruments);
   const splitOversize = options?.splitOversize ?? false;
   const filter = options?.instrumentFilter;
+  const sideFilter = options?.positionSide;
 
   const tickets: CloseOrderTicket[] = [];
   const skipped: SkippedPosition[] = [];
 
   for (const pos of positions) {
     if (filter !== undefined && pos.instrument !== filter) {
+      continue;
+    }
+    if (sideFilter !== undefined && pos.positionSide !== sideFilter) {
       continue;
     }
     const plan = planClosePosition(pos, metaMap.get(pos.instrument), splitOversize);
@@ -634,6 +678,7 @@ export function buildTpSlTickets(request: TpSlRequest): readonly TriggerTicket[]
   const source: WsTriggerSource = request.source ?? "mark";
   const isLong = positionLots > 0n;
   const side: WsSide = isLong ? "sell" : "buy";
+  const legField = request.positionSide !== undefined ? { positionSide: request.positionSide } : {};
 
   const tickets: TriggerTicket[] = [];
   if (tpLevel !== undefined) {
@@ -648,6 +693,7 @@ export function buildTpSlTickets(request: TpSlRequest): readonly TriggerTicket[]
       price: 0n,
       tif: "",
       reduceOnly: true,
+      ...legField,
     });
   }
   if (slLevel !== undefined) {
@@ -662,6 +708,7 @@ export function buildTpSlTickets(request: TpSlRequest): readonly TriggerTicket[]
       price: 0n,
       tif: "",
       reduceOnly: true,
+      ...legField,
     });
   }
   return tickets;
@@ -945,8 +992,28 @@ export class RestTrading {
       position = options.position;
     } else {
       const posAnswer = await this.retryRead(() => this.rest.positions({ instrument }));
-      const found = posAnswer.positions.find((p) => p.instrument === instrument);
-      position = found ?? { instrument, lots: 0n };
+      const matching = posAnswer.positions.filter((p) => {
+        if (options.positionId !== undefined) {
+          return p.positionId === options.positionId;
+        }
+        if (options.positionSide !== undefined) {
+          return p.instrument === instrument && p.positionSide === options.positionSide;
+        }
+        return p.instrument === instrument;
+      });
+      if (matching.length > 1) {
+        throw new ProtocolError(
+          `multiple hedge legs open for instrument ${instrument}; specify positionSide or positionId`,
+          "trading",
+        );
+      }
+      const found = matching[0];
+      position = found ?? {
+        instrument,
+        lots: 0n,
+        ...(options.positionSide !== undefined ? { positionSide: options.positionSide } : {}),
+        ...(options.positionId !== undefined ? { positionId: options.positionId } : {}),
+      };
     }
 
     let instrumentMeta = options.instrumentMeta;
@@ -980,6 +1047,7 @@ export class RestTrading {
       ...(options.instrumentFilter !== undefined
         ? { instrumentFilter: options.instrumentFilter }
         : {}),
+      ...(options.positionSide !== undefined ? { positionSide: options.positionSide } : {}),
       ...(options.splitOversize !== undefined ? { splitOversize: options.splitOversize } : {}),
     };
     const plan = planCloseAll(positions, instruments, planOptions);
@@ -1184,6 +1252,7 @@ export class RestTrading {
         qty: ticket.qty,
         ordType: "market",
         reduceOnly: true,
+        ...(ticket.positionSide !== undefined ? { positionSide: ticket.positionSide } : {}),
       };
       try {
         const answer = await this.rest.placeOrder(body);
@@ -1234,6 +1303,7 @@ export class RestTrading {
           ...(ticket.ordType === "limit" ? { price: ticket.price } : {}),
           ...(ticket.ordType === "limit" && ticket.tif !== "" ? { tif: ticket.tif } : {}),
           ...(oco !== 0n ? { oco } : {}),
+          ...(ticket.positionSide !== undefined ? { positionSide: ticket.positionSide } : {}),
         };
         try {
           const answer = await this.rest.placeTrigger(body);
@@ -1337,6 +1407,7 @@ export class WsTrading {
       ...(options.instrumentFilter !== undefined
         ? { instrumentFilter: options.instrumentFilter }
         : {}),
+      ...(options.positionSide !== undefined ? { positionSide: options.positionSide } : {}),
       ...(options.splitOversize !== undefined ? { splitOversize: options.splitOversize } : {}),
     };
     const plan = planCloseAll(positions, instruments, planOptions);
@@ -1519,6 +1590,7 @@ export class WsTrading {
               price: 0n,
               tif: "ioc",
               reduceOnly: true,
+              ...(ticket.positionSide !== undefined ? { positionSide: ticket.positionSide } : {}),
             });
           },
           (msg) =>
@@ -1587,6 +1659,7 @@ export class WsTrading {
                 tif,
                 reduceOnly: ticket.reduceOnly,
                 oco,
+                ...(ticket.positionSide !== undefined ? { positionSide: ticket.positionSide } : {}),
               });
             },
             (msg) =>

@@ -11,6 +11,7 @@ import {
   buildTpSlTickets,
   planCloseAll,
   planClosePosition,
+  positionKey,
   type InstrumentMetaInput,
   type PositionInput,
   type TriggerTicket,
@@ -1392,6 +1393,177 @@ describe("Unified instrumentFilter and strict option validation (#17)", () => {
     ).rejects.toThrow(TypeError);
 
     expect(sock.sent).toHaveLength(sentBefore);
+    await ws.close();
+  });
+
+  it("plans and executes hedge-mode closes and TP/SL triggers for both legs on one instrument (#27)", async () => {
+    const longLeg: PositionInput = {
+      positionId: "1:long",
+      instrument: 1,
+      positionSide: "long",
+      lots: "10",
+    };
+    const shortLeg: PositionInput = {
+      positionId: "1:short",
+      instrument: 1,
+      positionSide: "short",
+      lots: "-4",
+    };
+
+    expect(positionKey(longLeg)).toBe("1:long");
+    expect(positionKey({ instrument: 1, positionSide: "short" })).toBe("1:short");
+    expect(positionKey({ instrument: 1 })).toBe("1");
+
+    const allPlan = planCloseAll([longLeg, shortLeg], [PERP_META]);
+    expect(allPlan.skipped).toEqual([]);
+    expect(allPlan.tickets).toEqual([
+      { instrument: 1, side: "sell", qty: 10n, reduceOnly: true, positionSide: "long" },
+      { instrument: 1, side: "buy", qty: 4n, reduceOnly: true, positionSide: "short" },
+    ]);
+
+    const shortOnly = planCloseAll([longLeg, shortLeg], [PERP_META], { positionSide: "short" });
+    expect(shortOnly.tickets).toEqual([
+      { instrument: 1, side: "buy", qty: 4n, reduceOnly: true, positionSide: "short" },
+    ]);
+
+    const tpSlLong = buildTpSlTickets({
+      instrument: 1,
+      positionLots: 10n,
+      positionSide: "long",
+      tpLevel: 12000n,
+      slLevel: 9000n,
+    });
+    expect(tpSlLong).toHaveLength(2);
+    expect(tpSlLong[0]?.positionSide).toBe("long");
+    expect(tpSlLong[1]?.positionSide).toBe("long");
+
+    // RestTrading: selects specific leg by positionSide, rejects ambiguous multi-leg lookup, propagates positionSide
+    const { client, requests } = createMockRest((req) => {
+      if (req.method === "GET" && req.path.startsWith("/api/v1/positions")) {
+        return {
+          status: 200,
+          body: {
+            seq: "10",
+            t: "1",
+            next: null,
+            positions: [
+              {
+                positionId: "1:long",
+                instrument: 1,
+                positionSide: "long",
+                lots: "10",
+                basis: "0",
+                realised: "0",
+                fees: "0",
+                funding: "0",
+              },
+              {
+                positionId: "1:short",
+                instrument: 1,
+                positionSide: "short",
+                lots: "-4",
+                basis: "0",
+                realised: "0",
+                fees: "0",
+                funding: "0",
+              },
+            ],
+          },
+        };
+      }
+      if (req.method === "GET" && req.path === "/api/v1/instruments") {
+        return { status: 200, body: { instruments: [PERP_META] } };
+      }
+      if (req.method === "POST" && req.path === "/api/v1/orders") {
+        return { status: 200, body: { outcome: "accepted", orderId: "501", status: "filled", reports: [] } };
+      }
+      if (req.method === "POST" && req.path === "/api/v1/triggers") {
+        return { status: 200, body: { outcome: "accepted", triggerId: "601", reports: [] } };
+      }
+      throw new Error(`unexpected ${req.method} ${req.path}`);
+    });
+
+    const restTrading = new RestTrading(client, { startClOrdId: 100n });
+    await expect(restTrading.closePosition(1)).rejects.toBeInstanceOf(ProtocolError);
+
+    const closedShort = await restTrading.closePosition(1, { positionSide: "short" });
+    expect(closedShort.failures).toEqual([]);
+    expect(closedShort.sent).toHaveLength(1);
+    expect(closedShort.sent[0]?.ticket.positionSide).toBe("short");
+    const postOrder = requests.find((r) => r.method === "POST" && r.path === "/api/v1/orders");
+    expect(postOrder?.body).toMatchObject({ side: "buy", qty: "4", positionSide: "short" });
+
+    const restTpSl = await restTrading.placeTpSl({
+      instrument: 1,
+      positionLots: -4n,
+      positionSide: "short",
+      tpLevel: 8500n,
+    });
+    expect(restTpSl.placed).toHaveLength(1);
+    const postTrigger = requests.find((r) => r.method === "POST" && r.path === "/api/v1/triggers");
+    expect(postTrigger?.body).toMatchObject({ side: "buy", positionSide: "short" });
+
+    // WsTrading: propagates positionSide on closeAllPositions and placeTpSl
+    const { ws, sock } = await connectMockWs((frame, wsSock) => {
+      if (frame["type"] === "newOrder") {
+        wsSock.triggerServerJson({
+          ...makeReportHeader(1),
+          type: "orderAccepted",
+          reqRef: String(frame["reqId"]),
+          reqSession: 1,
+          orderId: "701",
+          clOrdId: String(frame["clOrdId"]),
+          instrument: 1,
+          side: String(frame["side"]),
+          positionSide: frame["positionSide"],
+          cumQty: "0",
+          cumCash: "0",
+          leaves: String(frame["qty"]),
+          status: "new",
+          limit: "0",
+        });
+      } else if (frame["type"] === "placeTrigger") {
+        wsSock.triggerServerJson({
+          ...makeReportHeader(2),
+          type: "triggerAccepted",
+          reqRef: String(frame["reqId"]),
+          reqSession: 1,
+          triggerId: "801",
+          clOrdId: String(frame["clOrdId"]),
+          instrument: 1,
+          side: String(frame["side"]),
+          positionSide: frame["positionSide"],
+          qty: String(frame["qty"]),
+          source: "mark",
+          op: String(frame["op"]),
+          level: String(frame["level"]),
+          ordType: "market",
+          price: "0",
+          tif: "",
+          reduceOnly: true,
+          oco: "0",
+        });
+      }
+    });
+
+    const wsTrading = new WsTrading(ws, { startReqId: 1n, startClOrdId: 200n });
+    const wsCloseAll = await wsTrading.closeAllPositions([longLeg, shortLeg], [PERP_META]);
+    expect(wsCloseAll.sent).toHaveLength(2);
+    expect(wsCloseAll.sent.map((s) => s.ticket.positionSide)).toEqual(["long", "short"]);
+
+    const wsTpSl = await wsTrading.placeTpSl({
+      instrument: 1,
+      positionLots: 10n,
+      positionSide: "long",
+      slLevel: 9000n,
+    });
+    expect(wsTpSl.placed).toHaveLength(1);
+
+    const wsOrders = sock.sent.filter((f) => f["type"] === "newOrder");
+    expect(wsOrders.map((f) => f["positionSide"])).toEqual(["long", "short"]);
+    const wsTrigs = sock.sent.filter((f) => f["type"] === "placeTrigger");
+    expect(wsTrigs[0]?.["positionSide"]).toBe("long");
+
     await ws.close();
   });
 });

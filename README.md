@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/%40quantstratum%2Fxynthex)](https://www.npmjs.com/package/@quantstratum/xynthex)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-js)](https://github.com/quantstratum/xynthex-js/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.62-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.62)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.76-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.76)
 [![Node.js](https://img.shields.io/badge/node-26%2B-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/stargazers)
@@ -23,6 +23,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `@quantstratum/xynthex` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.9.x` | `1.2.76` | `1.2.76` (25 trading + 11 auth paths) | `22617` v5 / FIXP `2748` v0 | `FIX.4.4` + `77`/`q`/`r`/`20021` |
 | `0.8.x` | `1.2.62` | `1.2.62` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.7.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.6.x` | `1.2.37` | `1.2.37` (24 paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -45,16 +46,16 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
   - **REST API (`RestClient`)**: Full access to `/auth/config` and every `/api/v1/*` route (exchange status with `HistoryStatus.accountDropped`, OpenAPI 3.1.0 spec, current run metadata, paginated run history (`runs()`), instruments with `runId`, reference snapshot, marks, funding, L2 books, trades, OHLCV candles, index bars, open orders, order placement by `instrument` or `symbol`, replace/cancel/mass-cancel, triggers, fills with optional `adl` and `runId` filtering, session lifecycle, account snapshot (`account()`, including `collateral.closed` (`ClosedTotals`), `previousRun`, and `settled[].atRunStart`), paginated/filtered positions with optional Greeks (`positions()`, `position()`), and account equity).
   - **WebSocket (`WsClient`)**: Real-time market data subscriptions (`instruments`, `all`, `reference`, `definitions`) and full order-entry session lifecycle (`openSession` with optional session `takeover`, `closeSession`, `newOrder` with optional `postOnly`/`reduceOnly`, `cancelOrder`, `replaceOrder`, `massCancel`, `reportReplayRequest`, `placeTrigger`, `cancelTrigger`), including `collateral.closed` (`ClosedTotals`) on `collateral` and `accountSnapshot` frames, `expired` and `priceBand` cancel reasons, `takenOver` session close reason, and `settled.atRunStart`, with async iteration and listener hooks.
   - **FIX 4.4 (`FixClient`)**: Complete tag-value encoder, streaming checksum-verified decoder, and TLS session client supporting `Logon (35=A)`, `Logout (35=5)`, `Heartbeat (35=0)`, `TestRequest (35=1)`, `NewOrderSingle (35=D)` (with `ExecInst (18)` for post-only/reduce-only and `OcoGroup (20021)`), `OrderCancelRequest (35=F)`, `OrderCancelReplaceRequest (35=G)`, `OrderMassCancelRequest (35=q)` / `OrderMassCancelReport (35=r)`, `SecurityListRequest (35=x)`, and `AccountReportRequest (35=U1)`.
-  - **SBE Market Data (`SbeMdClient`)**: Binary SBE 1.0 (schema `22617` v4) feed client with 4-byte little-endian framing covering all 24 market-data templates (`MdLogon`, `MdSubscribe`, book snapshots/deltas, trades, marks, funding, index, option forwards, fixings, settlements, and definitions).
-  - **SBE Order Entry / FIXP (`SbeOeClient`)**: Low-latency binary order entry over SBE 1.0 (schema `22617` v4, templates `100..130`, including `NewOrder.execInst`, `MassCancel (107)`, and `MassCancelReport (130)`) wrapped in FIXP session framing (schema `2748` v0, templates `1..18`) and 6-byte big-endian SOFH (`0xEB50`).
+  - **SBE Market Data (`SbeMdClient`)**: Binary SBE 1.0 (schema `22617` v5) feed client with 4-byte little-endian framing covering all 24 market-data templates (`MdLogon`, `MdSubscribe`, book snapshots/deltas, trades, marks, funding, index, option forwards, fixings, settlements, and definitions).
+  - **SBE Order Entry / FIXP (`SbeOeClient`)**: Low-latency binary order entry over SBE 1.0 (schema `22617` v5, backward-compatible with v4, templates `100..130`, including `NewOrder.execInst` long/short leg bits, `PlaceTrigger.positionSide`, `MassCancel (107)`, and `MassCancelReport (130)`) wrapped in FIXP session framing (schema `2748` v0, templates `1..18`) and 6-byte big-endian SOFH (`0xEB50`).
 - **Zero Runtime Dependencies**:
   - Relies exclusively on Node.js 26+ built-in `fetch`, `WebSocket`, `node:tls`, `node:crypto`, `DataView`, and `BigInt`. No `ws`, `axios`, `undici`, or binary-codec packages to audit or bundle.
 - **Exact Numeric & Financial Wire Fidelity**:
   - Preserves exact 64-bit and 128-bit integer units (`Ticks`, `Lots`, `CashQ`, `BaseQ`) and fixed-point decimals (`Dec128`, `DecimalString`) using `bigint` and decimal digit strings, avoiding IEEE-754 `number` rounding on prices, quantities, and ledger balances.
 - **Strict TypeScript ESM + Declarations**:
   - Compiled with `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, and strict type-checked ESLint rules, shipping clean ESM modules and `.d.ts` declarations (`@quantstratum/xynthex` and `@quantstratum/xynthex/sbe`).
-- **Unified S1 Reason Codes (`0..34`) & Typed Error Hierarchy**:
-  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`/`text`/`subCode`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError`).
+- **Unified S1 Reason Codes (`0..35`) & Typed Error Hierarchy**:
+  - Exports the canonical `ReasonCode` map (`0..35`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `UnknownPosition`, and `PositionSide`), `reasonCodeName()` lookup, `positionModeRejectReason()` helper for 409 conflicts, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`/`text`/`subCode`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError`).
 
 ## Architecture
 
@@ -63,7 +64,7 @@ flowchart LR
     App["Trading Bot / Application\n(@quantstratum/xynthex)"] --> REST["RestClient\n(native fetch)"]
     App --> WS["WsClient\n(native WebSocket)"]
     App --> FIX["FixClient\n(node:tls, FIX 4.4)"]
-    App --> SBEMD["SbeMdClient\n(node:tls, SBE 22617 v4)"]
+    App --> SBEMD["SbeMdClient\n(node:tls, SBE 22617 v5)"]
     App --> SBEOE["SbeOeClient\n(node:tls, FIXP 2748 + SOFH)"]
 
     REST -->|"HTTPS :443 /api/v1/* & /auth/config"| Venue["Xynthex Exchange\nxynthex.quantstratum.com"]
@@ -77,7 +78,7 @@ flowchart LR
 
 | Module | Role | Key Exports |
 |---|---|---|
-| `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..34`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `RunsAnswer`, `RunRow`, `HistoryStatus`, `ClosedTotals`, `AccountAnswer`, `AccountPreviousRun`, `PositionView`, `PositionsAnswer`, `PositionAnswer`, `EXEC_INST_POST_ONLY`, `EXEC_INST_REDUCE_ONLY`, `MassCancelScope`, `MassCancelSide`, `MassCancelOutcome`, `SbeCancelReason`, `SbeSide`, `SbeOrdType`, `SbeTif`, `SbeCod`, `SbeScope`, `WsServerFrame` |
+| `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..35`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `PositionMode`, `PositionSide`, `PositionModeBody`, `positionSideToSbe`, `positionSideFromSbe`, `positionSideToFixEffect`, `positionSideFromFixEffect`, `EXEC_INST_LONG_LEG`, `EXEC_INST_SHORT_LEG`, `SbeTriggerRejectReason`, `RunsAnswer`, `AccountAnswer`, `PositionView`, `WsServerFrame` |
 | `src/errors.ts` | Structured error hierarchy for HTTP, auth, framing, session, slow-consumer, heartbeat-timeout, and binary codec failures | `XynthexError`, `ApiError`, `AuthError`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError` |
 | `src/auth.ts` | Native `fetch` account & API key client (`/auth/*`) and `bootstrapGuest` helper | `AuthClient`, `AuthClientOptions`, `bootstrapGuest`, `BootstrapGuestOptions`, `GuestSession`, `redactCreatedApiKey`, `redactGatewayToken` |
 | `src/rest.ts` | Native `fetch` REST client for `/auth/config` and all `/api/v1/*` endpoints | `RestClient`, `RestClientOptions`, `DEFAULT_REST_BASE_URL` |
@@ -86,8 +87,8 @@ flowchart LR
 | `src/fix.ts` | FIX 4.4 tag-value encoder, streaming checksum decoder, and TLS session client | `FixClient`, `FixClientOptions`, `encodeFixMessage`, `decodeFixMessage`, `parseFixMessage`, `FixFrameBuffer` |
 | `src/sbe/codec.ts` | SOFH (`0xEB50`) and 4-byte LE framing, SBE headers, 128-bit integers, and `Dec128` codecs | `SofhFrameBuffer`, `LenPrefixFrameBuffer`, `encodeSofhFrame`, `readDec128`, `writeTicks128`, `SBE_APP_SCHEMA_ID`, `FIXP_SCHEMA_ID` |
 | `src/sbe/fixp.ts` | FIXP session layer (schema `2748` v0, templates `1..18`) encoders and decoders | `FixpTemplate`, `encodeFixpNegotiate`, `encodeFixpEstablish`, `encodeFixpTerminate`, `decodeFixpMessage` |
-| `src/sbe/md.ts` | SBE Market Data (schema `22617` v4, templates `1..24`) codecs and TLS streaming client | `SbeMdClient`, `SbeMdTemplate`, `encodeMdLogon`, `encodeMdSubscribe`, `decodeSbeMdMessage` |
-| `src/sbe/oe.ts` | SBE Order Entry (schema `22617` v4, templates `100..130`) codecs and FIXP TLS client | `SbeOeClient`, `SbeOeTemplate`, `encodeNewOrder`, `encodeCancelOrder`, `encodeMassCancel`, `decodeSbeOeFrame` |
+| `src/sbe/md.ts` | SBE Market Data (schema `22617` v5, templates `1..24`) codecs and TLS streaming client | `SbeMdClient`, `SbeMdTemplate`, `encodeMdLogon`, `encodeMdSubscribe`, `decodeSbeMdMessage` |
+| `src/sbe/oe.ts` | SBE Order Entry (schema `22617` v5, templates `100..130`) codecs and FIXP TLS client | `SbeOeClient`, `SbeOeTemplate`, `encodeNewOrder`, `encodeCancelOrder`, `encodeMassCancel`, `decodeSbeOeFrame` |
 
 ## Live Public Instance & Endpoints
 
@@ -99,8 +100,8 @@ A public Xynthex venue is hosted at **[https://xynthex.quantstratum.com](https:/
 | **REST API** | `https://xynthex.quantstratum.com/api/v1/*` | HTTPS JSON (`GET`/`POST`/`PUT`/`DELETE`, native `fetch`) | `Authorization: Bearer <token>` (public for `/status`, `/openapi.json`) | HTTP |
 | **WebSocket** | `wss://xynthex.quantstratum.com/ws` | WSS JSON text frames (native `WebSocket`) | `token` field in `hello` frame | `65,536` bytes (`MAX_WS_CLIENT_FRAME_BYTES`) |
 | **FIX 4.4 Order Entry** | `xynthex.quantstratum.com:9878` | FIX 4.4 tag-value over `node:tls` | `SenderCompID=ACC<id>`, `Username(553)=<id>`, `Password(554)=<token>` | Checksum-verified FIX stream |
-| **SBE Order Entry / FIXP** | `xynthex.quantstratum.com:9879` | SBE 1.0 (`22617` v4) + FIXP (`2748` v0), 6B BE SOFH `0xEB50` over `node:tls` | `Credentials (100)` in FIXP Negotiate and Establish | `4,096` bytes (`SBE_OE_MAX_FRAME`) |
-| **SBE Market Data** | `xynthex.quantstratum.com:9880` | SBE 1.0 (`22617` v4), 4B LE length prefix over `node:tls` | `token` in `MdLogon (1)` | `65,536` bytes (`SBE_MD_MAX_FRAME`) |
+| **SBE Order Entry / FIXP** | `xynthex.quantstratum.com:9879` | SBE 1.0 (`22617` v5) + FIXP (`2748` v0), 6B BE SOFH `0xEB50` over `node:tls` | `Credentials (100)` in FIXP Negotiate and Establish | `4,096` bytes (`SBE_OE_MAX_FRAME`) |
+| **SBE Market Data** | `xynthex.quantstratum.com:9880` | SBE 1.0 (`22617` v5), 4B LE length prefix over `node:tls` | `token` in `MdLogon (1)` | `65,536` bytes (`SBE_MD_MAX_FRAME`) |
 
 ## Exact Units & Wire Numeric Model
 
@@ -127,7 +128,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.8.7
+npm install github:quantstratum/xynthex-js#v0.9.0
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -602,13 +603,65 @@ try {
 }
 ```
 
+## Hedge Mode
+
+Xynthex accounts default to `oneWay` mode (one net position per instrument). Switching to `hedge` mode lets an account hold independent `long` and `short` legs on the same derivative (perpetual, future, or option), with net margining and per-leg PnL, fees, funding, and triggers. Spot instruments have no legs.
+
+```ts
+import {
+  RestClient,
+  RestTrading,
+  positionModeRejectReason,
+} from "@quantstratum/xynthex";
+
+const rest = new RestClient({ token: process.env.XYNTHEX_API_KEY });
+
+// 1. Read and switch the account position mode (requires no open derivative positions, orders, or triggers)
+const current = await rest.getPositionMode();
+if (current.mode !== "hedge") {
+  try {
+    await rest.setPositionMode("hedge");
+  } catch (err: unknown) {
+    const reject = positionModeRejectReason(err); // "OpenPosition" | "LiveOrder" | "OpenTrigger" | "UnknownAccount"
+    throw new Error(`cannot switch to hedge mode: ${reject ?? String(err)}`);
+  }
+}
+
+// 2. Open both legs on the same derivative by setting positionSide
+await rest.placeOrder({
+  clOrdId: 1001n,
+  symbol: "XYZ-PERP",
+  side: "buy",
+  qty: 2n,
+  ordType: "market",
+  positionSide: "long",
+});
+await rest.placeOrder({
+  clOrdId: 1002n,
+  symbol: "XYZ-PERP",
+  side: "sell",
+  qty: 1n,
+  ordType: "market",
+  positionSide: "short",
+});
+
+// 3. Close a specific leg (or all legs) using RestTrading
+const trading = new RestTrading(rest, { startClOrdId: 2000n });
+await trading.closePosition(2, { positionSide: "short" });
+```
+
+Across protocols:
+- **REST & WebSocket**: pass `positionSide: "long" | "short"` on derivative orders and triggers; switch modes via `RestClient.setPositionMode()` or `WsClient.setPositionMode()`.
+- **FIX 4.4**: pass `positionSide` to `FixClient.newOrderSingle()` to emit `PositionEffect (77)` (`O` opens, `C` closes); `parseFixMessage()` exposes both `positionEffect` and derived `positionSide` on `ExecutionReport (8)`.
+- **SBE (schema `22617` v5)**: set `EXEC_INST_LONG_LEG` (`4`) or `EXEC_INST_SHORT_LEG` (`8`) (or `positionSide`) on `encodeNewOrder`, and `positionSide` (`SbePositionSide`) on `encodePlaceTrigger`. Decoders remain backward-compatible with v4 frames.
+
 ## Repository Layout
 
 ```text
 xynthex-js/
 ├── src/
 │   ├── index.ts          # Public barrel exports (@quantstratum/xynthex)
-│   ├── types.ts          # Exact wire types, enums, and ReasonCode (0..34)
+│   ├── types.ts          # Exact wire types, enums, and ReasonCode (0..35)
 │   ├── errors.ts         # Typed XynthexError hierarchy (incl. AuthError)
 │   ├── auth.ts           # Native fetch account & API key client (/auth/*) + bootstrapGuest
 │   ├── rest.ts           # Native fetch REST client (/api/v1/* + /auth/config)
@@ -619,8 +672,8 @@ xynthex-js/
 │       ├── index.ts      # SBE subpath barrel exports (@quantstratum/xynthex/sbe)
 │       ├── codec.ts      # SOFH, 4B LE framing, SBE header, 128-bit & Dec128 codecs
 │       ├── fixp.ts       # FIXP session schema 2748 v0 templates (1..18)
-│       ├── md.ts         # SBE-MD schema 22617 v4 templates (1..24) & TLS client
-│       └── oe.ts         # SBE-OE schema 22617 v4 templates (100..130) & FIXP TLS client
+│       ├── md.ts         # SBE-MD schema 22617 v5 templates (1..24) & TLS client
+│       └── oe.ts         # SBE-OE schema 22617 v5 templates (100..130) & FIXP TLS client
 ├── tests/
 │   ├── auth.test.ts      # AuthClient, bigint deposit, cookie, redaction, and bootstrapGuest tests
 │   ├── rest.test.ts      # REST client unit and error-handling tests
