@@ -19,6 +19,8 @@ export class XynthexError extends Error {
 export interface ApiErrorOptions extends ErrorOptions {
   readonly param?: string | undefined;
   readonly detail?: string | undefined;
+  readonly text?: string | undefined;
+  readonly subCode?: number | undefined;
 }
 
 /**
@@ -31,6 +33,8 @@ export class ApiError extends XynthexError {
   public readonly reason: string | undefined;
   public readonly param: string | undefined;
   public readonly detail: string | undefined;
+  public readonly text: string | undefined;
+  public readonly subCode: number | undefined;
 
   public constructor(
     message: string,
@@ -46,6 +50,8 @@ export class ApiError extends XynthexError {
     this.reason = reason;
     this.param = options?.param;
     this.detail = options?.detail;
+    this.text = options?.text;
+    this.subCode = options?.subCode;
   }
 }
 
