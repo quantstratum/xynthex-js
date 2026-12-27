@@ -843,4 +843,103 @@ describe("RestClient", () => {
       funding: "400",
     });
   });
+
+  it("extracts text and subCode from reports[0] on 422 BookRefused errors", async () => {
+    const responses = [
+      {
+        status: 422,
+        body: JSON.stringify({
+          outcome: "rejected",
+          reason: "BookRefused",
+          reports: [
+            {
+              type: "orderRejected",
+              reason: "BookRefused",
+              subCode: 13,
+              text: "InsufficientLiquidity",
+            },
+          ],
+        }),
+      },
+      {
+        status: 422,
+        body: JSON.stringify({
+          outcome: "rejected",
+          reason: "BookRefused",
+          reports: [
+            {
+              type: "orderRejected",
+              reason: "BookRefused",
+              subCode: 12,
+              text: "SelfTradePrevention",
+            },
+          ],
+        }),
+      },
+      {
+        status: 404,
+        body: JSON.stringify({
+          reason: "UnknownInstrument:999",
+        }),
+      },
+    ];
+    let idx = 0;
+    const mock = createMockFetch(() => {
+      const next = responses[idx] ?? { status: 500, body: "{}" };
+      idx += 1;
+      return next;
+    });
+    const client = new RestClient({ baseUrl: "https://example.test", token: "t", fetch: mock.fetch });
+
+    await expect(
+      client.placeOrder({
+        clOrdId: 101n,
+        instrument: 1,
+        side: "buy",
+        qty: 10n,
+        ordType: "market",
+      }),
+    ).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof ApiError &&
+        e.status === 422 &&
+        e.path === "/api/v1/orders" &&
+        e.reason === "BookRefused" &&
+        e.text === "InsufficientLiquidity" &&
+        e.subCode === 13 &&
+        e.message === "rest status 422 for /api/v1/orders: BookRefused (InsufficientLiquidity)",
+    );
+
+    await expect(
+      client.placeOrder({
+        clOrdId: 102n,
+        instrument: 1,
+        side: "sell",
+        qty: 5n,
+        ordType: "limit",
+        price: 10000n,
+        tif: "gtc",
+      }),
+    ).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof ApiError &&
+        e.status === 422 &&
+        e.path === "/api/v1/orders" &&
+        e.reason === "BookRefused" &&
+        e.text === "SelfTradePrevention" &&
+        e.subCode === 12 &&
+        e.message === "rest status 422 for /api/v1/orders: BookRefused (SelfTradePrevention)",
+    );
+
+    await expect(client.instrument(999)).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof ApiError &&
+        e.status === 404 &&
+        e.path === "/api/v1/instruments/999" &&
+        e.reason === "UnknownInstrument:999" &&
+        e.text === undefined &&
+        e.subCode === undefined &&
+        e.message === "rest status 404 for /api/v1/instruments/999: UnknownInstrument:999",
+    );
+  });
 });

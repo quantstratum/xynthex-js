@@ -54,7 +54,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 - **Strict TypeScript ESM + Declarations**:
   - Compiled with `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, and strict type-checked ESLint rules, shipping clean ESM modules and `.d.ts` declarations (`@quantstratum/xynthex` and `@quantstratum/xynthex/sbe`).
 - **Unified S1 Reason Codes (`0..34`) & Typed Error Hierarchy**:
-  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError`).
+  - Exports the canonical `ReasonCode` map (`0..34`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, and `UnknownPosition`), `reasonCodeName()` lookup, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`/`text`/`subCode`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError`).
 
 ## Architecture
 
@@ -127,7 +127,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.8.4
+npm install github:quantstratum/xynthex-js#v0.8.5
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:

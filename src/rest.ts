@@ -76,6 +76,26 @@ function extractStringField(body: unknown, field: string): string | undefined {
   return undefined;
 }
 
+function extractNumberField(body: unknown, field: string): number | undefined {
+  if (typeof body === "object" && body !== null && field in body) {
+    const val = (body as Record<string, unknown>)[field];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return val;
+    }
+  }
+  return undefined;
+}
+
+function extractFirstReport(body: unknown): unknown {
+  if (typeof body === "object" && body !== null && "reports" in body) {
+    const reports = (body as Record<string, unknown>)["reports"];
+    if (Array.isArray(reports) && reports.length > 0) {
+      return reports[0];
+    }
+  }
+  return undefined;
+}
+
 function serializeNewOrderBody(body: NewOrderBody): Record<string, unknown> {
   const wire: Record<string, unknown> = {
     clOrdId: toQueryString(body.clOrdId),
@@ -609,9 +629,15 @@ export class RestClient {
       const reason = extractStringField(parsed, "reason");
       const param = extractStringField(parsed, "param");
       const detail = extractStringField(parsed, "detail");
+      const firstReport = extractFirstReport(parsed);
+      const reportText = extractStringField(firstReport, "text");
+      const subCode = extractNumberField(firstReport, "subCode");
       const suffixParts: string[] = [];
       if (reason !== undefined) {
         suffixParts.push(reason);
+      }
+      if (reportText !== undefined && reportText.length > 0) {
+        suffixParts.push(`(${reportText})`);
       }
       if (param !== undefined) {
         suffixParts.push(`param=${param}`);
@@ -625,7 +651,7 @@ export class RestClient {
         response.status,
         fullPath,
         reason,
-        { param, detail },
+        { param, detail, text: reportText, subCode },
       );
     }
 
