@@ -127,7 +127,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.8.5
+npm install github:quantstratum/xynthex-js#v0.8.6
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -403,6 +403,57 @@ try {
   ws.closeSession();
   await ws.close();
 }
+```
+
+#### Observing Server Close Codes (`onClose`)
+
+When the server closes a WebSocket session, `for await (const msg of ws.messages())` ends cleanly (`done: true`) without throwing an error. Registering a listener with `ws.onClose((code, reason) => ...)` (which returns an unsubscribe callback) is the only way to read the server's close code and reason. In a reconnect loop, inspect the recorded close code and stop reconnecting on permanent authorization closures such as `4003` (`NotAuthorized:revoked` or `NotAuthorized:expired`):
+
+```ts
+import { setTimeout as delay } from "node:timers/promises";
+import { WsClient } from "@quantstratum/xynthex";
+
+const WS_CLOSE_NOT_AUTHORIZED = 4003;
+
+async function runWithReconnect(token: string): Promise<void> {
+  for (;;) {
+    const ws = new WsClient({
+      url: "wss://xynthex.quantstratum.com/ws",
+      token,
+    });
+
+    let closeInfo: { code: number; reason: string } | undefined;
+    const offClose = ws.onClose((code, reason) => {
+      closeInfo = { code, reason };
+    });
+
+    try {
+      await ws.connect();
+      ws.subscribe(1, "instruments", [1]);
+
+      for await (const msg of ws.messages()) {
+        if (msg.type === "error") {
+          console.error("ws error:", msg.reason);
+        }
+      }
+    } finally {
+      offClose();
+    }
+
+    if (closeInfo !== undefined) {
+      console.warn("ws closed:", closeInfo.code, closeInfo.reason);
+      if (closeInfo.code === WS_CLOSE_NOT_AUTHORIZED) {
+        // Stop reconnecting on permanent auth closes such as
+        // NotAuthorized:revoked or NotAuthorized:expired.
+        return;
+      }
+    }
+
+    await delay(1_000);
+  }
+}
+
+await runWithReconnect(process.env["XYNTHEX_TOKEN"] ?? "");
 ```
 
 ### 3. FIX 4.4 Order Entry
