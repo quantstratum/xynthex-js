@@ -127,7 +127,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.8.6
+npm install github:quantstratum/xynthex-js#v0.8.7
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -411,9 +411,16 @@ When the server closes a WebSocket session, `for await (const msg of ws.messages
 
 ```ts
 import { setTimeout as delay } from "node:timers/promises";
-import { WsClient } from "@quantstratum/xynthex";
+import { SessionError, WsClient } from "@quantstratum/xynthex";
 
 const WS_CLOSE_NOT_AUTHORIZED = 4003;
+
+function isAuthRejection(err: unknown): boolean {
+  return (
+    err instanceof SessionError &&
+    /ws handshake rejected:\s*NotAuthorized\b/.test(err.message)
+  );
+}
 
 async function runWithReconnect(token: string): Promise<void> {
   for (;;) {
@@ -435,6 +442,12 @@ async function runWithReconnect(token: string): Promise<void> {
         if (msg.type === "error") {
           console.error("ws error:", msg.reason);
         }
+      }
+    } catch (err: unknown) {
+      console.error("ws session failed:", err);
+      if (isAuthRejection(err)) {
+        // Stop reconnecting when the server rejects the API key during hello.
+        return;
       }
     } finally {
       offClose();
