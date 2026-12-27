@@ -12,6 +12,8 @@ import {
   decodeFixMessage,
   encodeFixMessage,
   parseFixMessage,
+  positionSideFromFixEffect,
+  positionSideToFixEffect,
 } from "../src/index.js";
 
 describe("FIX 4.4 codec and FixClient", () => {
@@ -674,5 +676,136 @@ describe("FIX 4.4 codec and FixClient", () => {
     } finally {
       client.close();
     }
+  });
+
+  it("encodes and decodes FIX 4.4 PositionEffect (77) for hedge mode orders, triggers, and execution reports (#27)", async () => {
+    expect(positionSideToFixEffect("buy", "long")).toBe("O");
+    expect(positionSideToFixEffect("buy", "short")).toBe("C");
+    expect(positionSideToFixEffect("sell", "long")).toBe("C");
+    expect(positionSideToFixEffect("sell", "short")).toBe("O");
+    expect(positionSideFromFixEffect("1", "O")).toBe("long");
+    expect(positionSideFromFixEffect("1", "C")).toBe("short");
+    expect(positionSideFromFixEffect("2", "C")).toBe("long");
+    expect(positionSideFromFixEffect("2", "O")).toBe("short");
+    expect(positionSideFromFixEffect("1", undefined)).toBeUndefined();
+    expect(positionSideFromFixEffect("1", "R")).toBeUndefined();
+
+    const outbound: Uint8Array[] = [];
+    const duplex = new PassThrough();
+    duplex._write = (chunk: Buffer, _enc, cb): void => {
+      outbound.push(new Uint8Array(chunk));
+      cb();
+    };
+
+    const client = new FixClient({
+      accountId: 42,
+      token: "tok",
+      connectTransport: () => Promise.resolve(duplex),
+    });
+    await client.connect();
+
+    // 1. One-way order omits tag 77
+    client.newOrderSingle({
+      clOrdId: 1n,
+      symbol: "XYZ-PERP",
+      side: "1",
+      orderQty: 2n,
+      ordType: "2",
+      price: "100.00",
+      timeInForce: "1",
+    });
+    // 2. Hedge buy long -> 77=O
+    client.newOrderSingle({
+      clOrdId: 2n,
+      symbol: "XYZ-PERP",
+      side: "1",
+      positionSide: "long",
+      orderQty: 2n,
+      ordType: "2",
+      price: "100.00",
+      timeInForce: "1",
+    });
+    // 3. Hedge buy short (close short) -> 77=C
+    client.newOrderSingle({
+      clOrdId: 3n,
+      symbol: "XYZ-PERP",
+      side: "1",
+      positionSide: "short",
+      orderQty: 1n,
+      ordType: "1",
+    });
+    // 4. Hedge sell long trigger (close long stop) -> 77=C
+    client.newOrderSingle({
+      clOrdId: 4n,
+      symbol: "XYZ-PERP",
+      side: "2",
+      positionSide: "long",
+      orderQty: 2n,
+      ordType: "3",
+      stopPx: "95.00",
+      execInst: "E",
+      triggerSource: "2",
+    });
+    // 5. Hedge sell short (open short) -> 77=O
+    client.newOrderSingle({
+      clOrdId: 5n,
+      symbol: "XYZ-PERP",
+      side: "2",
+      positionSide: "short",
+      orderQty: 1n,
+      ordType: "1",
+    });
+
+    const decodedOut = outbound.map((b) => decodeFixMessage(b));
+    expect(decodedOut[0]?.get(77)).toBeUndefined();
+    expect(decodedOut[1]?.get(77)).toBe("O");
+    expect(decodedOut[2]?.get(77)).toBe("C");
+    expect(decodedOut[3]?.get(77)).toBe("C");
+    expect(decodedOut[4]?.get(77)).toBe("O");
+
+    // ExecutionReport (8) parsing with and without tag 77
+    const cases: readonly { side: string; effect?: string; expected?: "long" | "short" }[] = [
+      { side: "1", effect: "O", expected: "long" },
+      { side: "1", effect: "C", expected: "short" },
+      { side: "2", effect: "C", expected: "long" },
+      { side: "2", effect: "O", expected: "short" },
+      { side: "1" },
+    ];
+    for (let i = 0; i < cases.length; i += 1) {
+      const c = cases[i];
+      if (c === undefined) {
+        continue;
+      }
+      const fields = [
+        { tag: 37, value: String(9000 + i) },
+        { tag: 11, value: String(100 + i) },
+        { tag: 17, value: `10.${i}` },
+        { tag: 150, value: "0" },
+        { tag: 39, value: "0" },
+        { tag: 55, value: "XYZ-PERP" },
+        { tag: 54, value: c.side },
+        ...(c.effect !== undefined ? [{ tag: 77, value: c.effect }] : []),
+        { tag: 151, value: "2" },
+        { tag: 14, value: "0" },
+      ];
+      const bytes = encodeFixMessage(
+        {
+          msgType: "8",
+          msgSeqNum: i + 1,
+          senderCompId: "XYNTHEX",
+          targetCompId: "ACC42",
+          sendingTime: "20261227-12:00:00.000",
+        },
+        fields,
+      );
+      const parsed = parseFixMessage(decodeFixMessage(bytes));
+      expect(parsed.kind).toBe("executionReport");
+      if (parsed.kind === "executionReport") {
+        expect(parsed.positionEffect).toBe(c.effect);
+        expect(parsed.positionSide).toBe(c.expected);
+      }
+    }
+
+    client.close();
   });
 });

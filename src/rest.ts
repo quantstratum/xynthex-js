@@ -25,6 +25,8 @@ import type {
   OrdersAnswer,
   PlaceTriggerBody,
   PositionAnswer,
+  PositionMode,
+  PositionModeBody,
   PositionsAnswer,
   PositionsQuery,
   ReferenceAnswer,
@@ -121,6 +123,9 @@ function serializeNewOrderBody(body: NewOrderBody): Record<string, unknown> {
   if (body.reduceOnly !== undefined) {
     wire["reduceOnly"] = body.reduceOnly;
   }
+  if (body.positionSide !== undefined) {
+    wire["positionSide"] = body.positionSide;
+  }
   return wire;
 }
 
@@ -153,6 +158,9 @@ function serializePlaceTriggerBody(body: PlaceTriggerBody): Record<string, unkno
   }
   if (body.oco !== undefined) {
     wire["oco"] = body.oco === null ? null : toQueryString(body.oco);
+  }
+  if (body.positionSide !== undefined) {
+    wire["positionSide"] = body.positionSide;
   }
   return wire;
 }
@@ -495,6 +503,29 @@ export class RestClient {
    */
   public async account(): Promise<AccountAnswer> {
     return this.getJson<AccountAnswer>("/api/v1/account", true);
+  }
+
+  /**
+   * Read the account's derivative position mode (`GET /api/v1/account/position-mode`).
+   */
+  public async getPositionMode(): Promise<PositionModeBody> {
+    return this.getJson<PositionModeBody>("/api/v1/account/position-mode", true);
+  }
+
+  /**
+   * Set the account's derivative position mode (`PUT /api/v1/account/position-mode`).
+   * Throws an `ApiError` with status `409` (`OpenPosition`, `LiveOrder`, or `OpenTrigger`)
+   * when the account holds derivative positions, live orders, or open triggers.
+   * Use `positionModeRejectReason(err)` to inspect the typed 409 reason.
+   */
+  public async setPositionMode(mode: PositionMode): Promise<PositionModeBody> {
+    return this.requestJson<PositionModeBody>(
+      "PUT",
+      "/api/v1/account/position-mode",
+      true,
+      undefined,
+      { mode },
+    );
   }
 
   /**

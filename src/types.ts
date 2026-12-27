@@ -3,7 +3,7 @@
 /**
  * Target Xynthex server release that this client version is built and verified against.
  */
-export const XYNTHEX_SERVER_VERSION = "1.2.62" as const;
+export const XYNTHEX_SERVER_VERSION = "1.2.76" as const;
 
 /**
  * Unsigned 64-bit integer encoded as a decimal digit string (`^[0-9]+$`).
@@ -46,7 +46,7 @@ export interface Dec128 {
 }
 
 /**
- * Unified Xynthex S1 reason codes (`0..34`) shared across REST, WebSocket, FIX 4.4, and SBE.
+ * Unified Xynthex S1 reason codes (`0..35`) shared across REST, WebSocket, FIX 4.4, and SBE.
  */
 export const ReasonCode = {
   UnknownInstrument: 0,
@@ -84,6 +84,7 @@ export const ReasonCode = {
   PostOnlyWouldCross: 32,
   ReduceOnlyWouldIncrease: 33,
   UnknownPosition: 34,
+  PositionSide: 35,
 } as const;
 
 export type ReasonCodeValue = (typeof ReasonCode)[keyof typeof ReasonCode];
@@ -124,13 +125,103 @@ export const REASON_CODE_NAMES: Readonly<Record<number, string>> = {
   [ReasonCode.PostOnlyWouldCross]: "PostOnlyWouldCross",
   [ReasonCode.ReduceOnlyWouldIncrease]: "ReduceOnlyWouldIncrease",
   [ReasonCode.UnknownPosition]: "UnknownPosition",
+  [ReasonCode.PositionSide]: "PositionSide",
 };
 
 /**
- * Look up the canonical S1 reason name for a numeric code (`0..34`).
+ * Look up the canonical S1 reason name for a numeric code (`0..35`).
  */
 export function reasonCodeName(code: number): string | undefined {
   return REASON_CODE_NAMES[code];
+}
+
+// ---------------------------------------------------------------------------
+// Hedge Mode Types & Cross-Protocol Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * How the account holds derivatives: `oneWay` (one net position per instrument)
+ * or `hedge` (separate long and short legs per derivative).
+ */
+export type PositionMode = "oneWay" | "hedge";
+
+/**
+ * Derivative leg in hedge mode: `long` or `short`.
+ */
+export type PositionSide = "long" | "short";
+
+/**
+ * Reasons a `setPositionMode` request can be rejected (`409` on REST or `positionModeRejected` on WS).
+ */
+export type PositionModeRejectReason =
+  | "OpenPosition"
+  | "LiveOrder"
+  | "OpenTrigger"
+  | "UnknownAccount";
+
+/**
+ * Request and response body for `GET` and `PUT /api/v1/account/position-mode`.
+ */
+export interface PositionModeBody {
+  readonly mode: PositionMode;
+}
+
+const POSITION_MODE_REJECT_REASON_SET: ReadonlySet<string> = new Set<PositionModeRejectReason>([
+  "OpenPosition",
+  "LiveOrder",
+  "OpenTrigger",
+  "UnknownAccount",
+]);
+
+/**
+ * Type guard checking whether a reason string is a known {@link PositionModeRejectReason}.
+ */
+export function isPositionModeRejectReason(
+  value: string | undefined,
+): value is PositionModeRejectReason {
+  return value !== undefined && POSITION_MODE_REJECT_REASON_SET.has(value);
+}
+
+/**
+ * FIX 4.4 `PositionEffect (77)` values supported by Xynthex (`O` = open, `C` = close).
+ */
+export type FixPositionEffect = "O" | "C";
+
+/**
+ * Map a side (`"buy"`/`"sell"` or FIX `"1"`/`"2"`) and {@link PositionSide} to FIX `PositionEffect (77)`:
+ * `buy + long = "O"`, `buy + short = "C"`, `sell + long = "C"`, `sell + short = "O"`.
+ */
+export function positionSideToFixEffect(
+  side: WsSide | "1" | "2",
+  positionSide: PositionSide,
+): FixPositionEffect {
+  const isBuy = side === "buy" || side === "1";
+  if (isBuy) {
+    return positionSide === "long" ? "O" : "C";
+  }
+  return positionSide === "long" ? "C" : "O";
+}
+
+/**
+ * Derive {@link PositionSide} from FIX `Side (54)` (`"buy"`/`"sell"` or `"1"`/`"2"`)
+ * and `PositionEffect (77)` (`"O"` or `"C"`). Returns `undefined` when absent or unknown.
+ */
+export function positionSideFromFixEffect(
+  side: string | undefined,
+  positionEffect: string | undefined,
+): PositionSide | undefined {
+  if (positionEffect !== "O" && positionEffect !== "C") {
+    return undefined;
+  }
+  const isBuy = side === "buy" || side === "1";
+  const isSell = side === "sell" || side === "2";
+  if (!isBuy && !isSell) {
+    return undefined;
+  }
+  if (isBuy) {
+    return positionEffect === "O" ? "long" : "short";
+  }
+  return positionEffect === "C" ? "long" : "short";
 }
 
 // ---------------------------------------------------------------------------
@@ -255,6 +346,74 @@ export type SbeCancelReasonValue = (typeof SbeCancelReason)[keyof typeof SbeCanc
 
 export const EXEC_INST_POST_ONLY = 0x01;
 export const EXEC_INST_REDUCE_ONLY = 0x02;
+export const EXEC_INST_LONG_LEG = 0x04;
+export const EXEC_INST_SHORT_LEG = 0x08;
+
+export const SbePositionSide = {
+  None: 0,
+  Long: 1,
+  Short: 2,
+} as const;
+export type SbePositionSideValue = (typeof SbePositionSide)[keyof typeof SbePositionSide];
+
+/**
+ * Convert an optional {@link PositionSide} to its SBE `uint8` wire value (`0=none, 1=long, 2=short`).
+ */
+export function positionSideToSbe(side: PositionSide | undefined): SbePositionSideValue {
+  if (side === "long") {
+    return SbePositionSide.Long;
+  }
+  if (side === "short") {
+    return SbePositionSide.Short;
+  }
+  return SbePositionSide.None;
+}
+
+/**
+ * Convert an SBE `uint8` `positionSide` wire value (`0=none, 1=long, 2=short`) to {@link PositionSide} or `undefined`.
+ */
+export function positionSideFromSbe(code: number): PositionSide | undefined {
+  if (code === SbePositionSide.Long) {
+    return "long";
+  }
+  if (code === SbePositionSide.Short) {
+    return "short";
+  }
+  return undefined;
+}
+
+export const SbeTriggerRejectReason = {
+  UnknownAccount: 0,
+  UnknownInstrument: 1,
+  Invalid: 2,
+  DuplicateClOrdId: 3,
+  UnknownTrigger: 4,
+  NotOwner: 5,
+  Session: 6,
+  QuantityOutOfRange: 7,
+  PositionSide: 8,
+} as const;
+export type SbeTriggerRejectReasonValue =
+  (typeof SbeTriggerRejectReason)[keyof typeof SbeTriggerRejectReason];
+
+export const SBE_TRIGGER_REJECT_REASON_NAMES: Readonly<Record<number, string>> = {
+  [SbeTriggerRejectReason.UnknownAccount]: "UnknownAccount",
+  [SbeTriggerRejectReason.UnknownInstrument]: "UnknownInstrument",
+  [SbeTriggerRejectReason.Invalid]: "Invalid",
+  [SbeTriggerRejectReason.DuplicateClOrdId]: "DuplicateClOrdId",
+  [SbeTriggerRejectReason.UnknownTrigger]: "UnknownTrigger",
+  [SbeTriggerRejectReason.NotOwner]: "NotOwner",
+  [SbeTriggerRejectReason.Session]: "Session",
+  [SbeTriggerRejectReason.QuantityOutOfRange]: "QuantityOutOfRange",
+  [SbeTriggerRejectReason.PositionSide]: "PositionSide",
+};
+
+/**
+ * Look up the canonical SBE `TriggerRejected` (template 126) reason name (`0..8`).
+ */
+export function sbeTriggerRejectReasonName(code: number): string | undefined {
+  return SBE_TRIGGER_REJECT_REASON_NAMES[code];
+}
 
 export const MassCancelScope = {
   All: 0,
@@ -863,6 +1022,7 @@ export interface TriggerRow {
   readonly session: number;
   readonly instrument: number;
   readonly side: "buy" | "sell";
+  readonly positionSide?: PositionSide;
   readonly qty: U64String;
   readonly source: "last" | "mark" | "index";
   readonly op: "atOrAbove" | "atOrBelow";
@@ -919,6 +1079,7 @@ export interface NewOrderBody {
   readonly tif?: WsTif | null;
   readonly postOnly?: boolean;
   readonly reduceOnly?: boolean;
+  readonly positionSide?: PositionSide;
 }
 
 export interface ReplaceBody {
@@ -940,6 +1101,7 @@ export interface PlaceTriggerBody {
   readonly reduceOnly?: boolean;
   /** Shared OCO group identifier (omit or `null` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco?: BigIntInput | null;
+  readonly positionSide?: PositionSide;
 }
 
 export interface MassCancelQuery {
@@ -961,6 +1123,7 @@ export interface OpenOrder {
   readonly session: number;
   readonly instrument: number;
   readonly side: WsSide;
+  readonly positionSide?: PositionSide;
   readonly price: U128String;
   readonly leaves: U64String;
   readonly cumQty: U64String;
@@ -984,6 +1147,7 @@ export interface OrderAnswer {
   readonly orderId?: U64String;
   readonly clOrdId?: U64String;
   readonly triggerId?: U64String;
+  readonly positionSide?: PositionSide;
   readonly status?: string;
   readonly cumQty?: U64String;
   readonly leaves?: U64String;
@@ -1054,6 +1218,7 @@ export interface SettledRow {
   readonly seq: U64String;
   readonly t: U64String;
   readonly instrument: number;
+  readonly positionSide?: PositionSide;
   readonly lots: SignedLotsString;
   readonly price: DecimalString;
   readonly cash: I128String;
@@ -1085,6 +1250,7 @@ export interface UnderlyingGreeks {
 export interface PositionView {
   readonly positionId: string;
   readonly instrument: number;
+  readonly positionSide?: PositionSide;
   readonly lots: SignedLotsString;
   readonly basis: I128String;
   readonly realised: I128String;
@@ -1108,6 +1274,7 @@ export interface AccountPreviousRun {
 export interface AccountAnswer {
   readonly seq: U64String;
   readonly t: U64String;
+  readonly positionMode?: PositionMode;
   readonly positionCount: number;
   readonly collateral: CollateralTotals | null;
   readonly liquidation: Liquidation | null;
@@ -1213,6 +1380,7 @@ export interface WsNewOrderFrame {
   readonly tif: WsTif;
   readonly postOnly?: boolean;
   readonly reduceOnly?: boolean;
+  readonly positionSide?: PositionSide;
 }
 
 export interface WsCancelOrderFrame {
@@ -1255,6 +1423,7 @@ export interface WsPlaceTriggerFrame {
   readonly reduceOnly: boolean;
   /** Shared OCO group identifier (`"0"` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco: U64String;
+  readonly positionSide?: PositionSide;
 }
 
 export interface WsCancelTriggerFrame {
@@ -1271,6 +1440,12 @@ export interface WsMassCancelFrame {
   readonly triggers?: boolean;
 }
 
+export interface WsSetPositionModeFrame {
+  readonly type: "setPositionMode";
+  readonly reqId: U64String;
+  readonly mode: PositionMode;
+}
+
 export type WsClientFrame =
   | WsHelloFrame
   | WsSubscribeFrame
@@ -1283,7 +1458,8 @@ export type WsClientFrame =
   | WsReportReplayRequestFrame
   | WsPlaceTriggerFrame
   | WsCancelTriggerFrame
-  | WsMassCancelFrame;
+  | WsMassCancelFrame
+  | WsSetPositionModeFrame;
 
 export interface PositionMargin {
   readonly instrument: number;
@@ -1292,7 +1468,9 @@ export interface PositionMargin {
 }
 
 export interface WsAccountPosition {
+  readonly positionId?: string;
   readonly instrument: number;
+  readonly positionSide?: PositionSide;
   readonly lots: SignedLotsString;
 }
 
@@ -1500,6 +1678,7 @@ export interface WsOrderHeader extends WsReportHeader {
   readonly clOrdId: U64String;
   readonly instrument: number;
   readonly side: WsSide;
+  readonly positionSide?: PositionSide;
   readonly cumQty: U64String;
   readonly cumCash: I128String;
   readonly leaves: U64String;
@@ -1535,6 +1714,8 @@ export interface WsOrderDoneFrame extends WsOrderHeader {
   readonly type: "orderDone";
   readonly terminal: "filled" | "cancelled";
   readonly cancelReason: WsCancelReason | null;
+  readonly reqRef?: U64String;
+  readonly reqSession?: number;
 }
 
 export interface WsOrderReplacedFrame extends WsOrderHeader {
@@ -1595,6 +1776,7 @@ export interface WsTriggerAcceptedFrame extends WsReportHeader {
   readonly clOrdId: U64String;
   readonly instrument: number;
   readonly side: WsSide;
+  readonly positionSide?: PositionSide;
   readonly qty: U64String;
   readonly source: WsTriggerSource;
   readonly op: WsTriggerOp;
@@ -1660,10 +1842,25 @@ export interface WsAdlCloseFrame extends WsReportHeader {
   readonly type: "adlClose";
   readonly instrument: number;
   readonly side: WsSide;
+  readonly positionSide?: PositionSide;
   readonly lots: U64String;
   readonly position: SignedLotsString;
   readonly cash: I128String;
   readonly atMark: boolean;
+}
+
+export interface WsPositionModeChangedFrame extends WsReportHeader {
+  readonly type: "positionModeChanged";
+  readonly reqRef: U64String;
+  readonly reqSession: number;
+  readonly mode: PositionMode;
+}
+
+export interface WsPositionModeRejectedFrame extends WsReportHeader {
+  readonly type: "positionModeRejected";
+  readonly reqRef: U64String;
+  readonly reqSession: number;
+  readonly reason: PositionModeRejectReason;
 }
 
 export interface WsLiquidationStatusFrame extends WsReportHeader {
@@ -1691,6 +1888,7 @@ export interface WsAccountSnapshotFrame {
   readonly id: number;
   readonly seq: U64String;
   readonly t: U64String;
+  readonly positionMode?: PositionMode;
   readonly orders: readonly OpenOrder[];
   readonly triggers?: readonly TriggerRow[];
   readonly positions: readonly WsAccountPosition[];
@@ -1709,6 +1907,7 @@ export interface WsOpenOrderFrame {
   readonly session: number;
   readonly instrument: number;
   readonly side: WsSide;
+  readonly positionSide?: PositionSide;
   readonly price: U128String;
   readonly leaves: U64String;
   readonly cumQty: U64String;
@@ -1728,7 +1927,9 @@ export interface WsPositionFrame {
   readonly type: "position";
   readonly seq: U64String;
   readonly t: U64String;
+  readonly positionId?: string;
   readonly instrument: number;
+  readonly positionSide?: PositionSide;
   readonly lots: SignedLotsString;
 }
 
@@ -1781,6 +1982,8 @@ export type WsServerFrame =
   | WsMassCancelReportFrame
   | WsMassCancelRejectedFrame
   | WsAdlCloseFrame
+  | WsPositionModeChangedFrame
+  | WsPositionModeRejectedFrame
   | WsLiquidationStatusFrame
   | WsAccountSnapshotFrame
   | WsOpenOrderFrame

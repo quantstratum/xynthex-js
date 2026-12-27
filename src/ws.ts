@@ -3,6 +3,8 @@
 import { HeartbeatTimeoutError, ProtocolError, SessionError, SlowConsumerError } from "./errors.js";
 import type {
   BigIntInput,
+  PositionMode,
+  PositionSide,
   WsCancelBy,
   WsClientFrame,
   WsCod,
@@ -54,6 +56,7 @@ export interface WsNewOrderParams {
   readonly tif: WsTif;
   readonly postOnly?: boolean;
   readonly reduceOnly?: boolean;
+  readonly positionSide?: PositionSide;
 }
 
 export interface WsMassCancelParams {
@@ -94,6 +97,7 @@ export interface WsPlaceTriggerParams {
   readonly reduceOnly: boolean;
   /** Shared OCO group identifier (`0n` if none). Manually cancelling one leg does not cancel the other. */
   readonly oco: BigIntInput;
+  readonly positionSide?: PositionSide;
 }
 
 function toDecimalInt(value: BigIntInput): string {
@@ -408,6 +412,7 @@ export class WsClient {
       tif: params.tif,
       ...(params.postOnly === true ? { postOnly: true } : {}),
       ...(params.reduceOnly === true ? { reduceOnly: true } : {}),
+      ...(params.positionSide !== undefined ? { positionSide: params.positionSide } : {}),
     });
   }
 
@@ -482,6 +487,18 @@ export class WsClient {
       tif: params.tif,
       reduceOnly: params.reduceOnly,
       oco: toDecimalInt(params.oco),
+      ...(params.positionSide !== undefined ? { positionSide: params.positionSide } : {}),
+    });
+  }
+
+  /**
+   * Change the account's derivative position mode (`oneWay` or `hedge`).
+   */
+  public setPositionMode(reqId: BigIntInput, mode: PositionMode): void {
+    this.send({
+      type: "setPositionMode",
+      reqId: toDecimalInt(reqId),
+      mode,
     });
   }
 

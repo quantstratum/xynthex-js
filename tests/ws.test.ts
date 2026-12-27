@@ -923,6 +923,145 @@ describe("WsClient & WebSocket frames", () => {
       silentClient.subscribe(1, "all");
     }).toThrow(HeartbeatTimeoutError);
   });
+
+  it("supports hedge mode setPositionMode, positionSide, and inbound hedge frames (#27)", async () => {
+    const client = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      WebSocketImpl: MockWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+    const connectP = client.connect();
+    const sock = MockWebSocket.lastInstance;
+    expect(sock).toBeDefined();
+    if (sock === undefined) {
+      return;
+    }
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      type: "welcome",
+      protocol: 1,
+      feed: 1,
+      heartbeatMs: 5000,
+      account: 42,
+      runId: "run-1",
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await connectP;
+
+    client.setPositionMode(10n, "hedge");
+    client.newOrder({
+      reqId: 11n,
+      clOrdId: 1001n,
+      instrument: 2,
+      side: "buy",
+      qty: 3n,
+      ordType: "limit",
+      price: 10000n,
+      tif: "gtc",
+      positionSide: "long",
+    });
+    client.placeTrigger({
+      reqId: 12n,
+      clOrdId: 1002n,
+      instrument: 2,
+      side: "sell",
+      qty: 3n,
+      source: "mark",
+      op: "atOrBelow",
+      level: 9500n,
+      ordType: "market",
+      price: 0n,
+      tif: "",
+      reduceOnly: true,
+      oco: 0n,
+      positionSide: "long",
+    });
+
+    const sentFrames = sock.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+    expect(sentFrames[1]).toEqual({ type: "setPositionMode", reqId: "10", mode: "hedge" });
+    expect(sentFrames[2]).toMatchObject({ type: "newOrder", reqId: "11", positionSide: "long" });
+    expect(sentFrames[3]).toMatchObject({ type: "placeTrigger", reqId: "12", positionSide: "long" });
+
+    const changed = decodeWsFrame(
+      JSON.stringify({
+        type: "positionModeChanged",
+        acctSeq: "10",
+        seq: "100",
+        index: 0,
+        t: "1800000000000000000",
+        session: 0,
+        replayed: false,
+        reqRef: "10",
+        reqSession: 7,
+        mode: "hedge",
+      }),
+    );
+    expect(changed.type).toBe("positionModeChanged");
+    if (changed.type === "positionModeChanged") {
+      expect(changed.mode).toBe("hedge");
+      expect(changed.reqRef).toBe("10");
+    }
+
+    const rejected = decodeWsFrame(
+      JSON.stringify({
+        type: "positionModeRejected",
+        acctSeq: "11",
+        seq: "101",
+        index: 0,
+        t: "1800000000000000000",
+        session: 7,
+        replayed: false,
+        reqRef: "11",
+        reqSession: 7,
+        reason: "OpenPosition",
+      }),
+    );
+    expect(rejected.type).toBe("positionModeRejected");
+    if (rejected.type === "positionModeRejected") {
+      expect(rejected.reason).toBe("OpenPosition");
+    }
+
+    const snapshot = decodeWsFrame(
+      JSON.stringify({
+        type: "accountSnapshot",
+        id: 1,
+        seq: "102",
+        t: "1800000000000000000",
+        positionMode: "hedge",
+        orders: [
+          {
+            orderId: "5001",
+            clOrdId: "1001",
+            session: 7,
+            instrument: 2,
+            side: "buy",
+            positionSide: "long",
+            price: "10000",
+            leaves: "3",
+            cumQty: "0",
+            status: "new",
+          },
+        ],
+        positions: [
+          { positionId: "2:long", instrument: 2, positionSide: "long", lots: "3" },
+          { positionId: "2:short", instrument: 2, positionSide: "short", lots: "-1" },
+        ],
+        collateral: null,
+        liquidation: null,
+      }),
+    );
+    expect(snapshot.type).toBe("accountSnapshot");
+    if (snapshot.type === "accountSnapshot") {
+      expect(snapshot.positionMode).toBe("hedge");
+      expect(snapshot.orders[0]?.positionSide).toBe("long");
+      expect(snapshot.positions).toHaveLength(2);
+      expect(snapshot.positions[0]?.positionId).toBe("2:long");
+      expect(snapshot.positions[1]?.positionSide).toBe("short");
+    }
+
+    await client.close();
+  });
 });
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
