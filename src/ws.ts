@@ -45,6 +45,15 @@ export interface WsClientOptions {
   readonly WebSocketImpl?: typeof globalThis.WebSocket;
 }
 
+export interface WsSubscribeOptions {
+  /**
+   * Include option Greeks on `mark` frames (`instruments` / `all` scopes) or
+   * `collateral` / `accountSnapshot.collateral` frames (`account` scope).
+   * Off by default; `"greeks"` is omitted on the wire unless `true`.
+   */
+  readonly greeks?: boolean;
+}
+
 export interface WsNewOrderParams {
   readonly reqId: BigIntInput;
   readonly clOrdId: BigIntInput;
@@ -356,12 +365,43 @@ export class WsClient {
   /**
    * Subscribe to a market data or account stream.
    * `instruments` is omitted on the wire for non-`instruments` scopes.
+   * `greeks` is omitted on the wire unless `options?.greeks === true`.
    */
-  public subscribe(id: number, scope: WsSubscribeScope, instruments?: readonly number[]): void {
+  public subscribe(
+    id: number,
+    scope: "instruments",
+    instruments?: readonly number[],
+    options?: WsSubscribeOptions,
+  ): void;
+  public subscribe(
+    id: number,
+    scope: Exclude<WsSubscribeScope, "instruments">,
+    options?: WsSubscribeOptions,
+  ): void;
+  public subscribe(
+    id: number,
+    scope: WsSubscribeScope,
+    instruments?: readonly number[] | WsSubscribeOptions,
+    options?: WsSubscribeOptions,
+  ): void;
+  public subscribe(
+    id: number,
+    scope: WsSubscribeScope,
+    instrumentsOrOptions?: readonly number[] | WsSubscribeOptions,
+    options?: WsSubscribeOptions,
+  ): void {
+    let instruments: readonly number[] | undefined;
+    let opts: WsSubscribeOptions | undefined = options;
+    if (Array.isArray(instrumentsOrOptions)) {
+      instruments = instrumentsOrOptions;
+    } else if (instrumentsOrOptions !== undefined) {
+      opts = instrumentsOrOptions as WsSubscribeOptions;
+    }
+    const greeksField = opts?.greeks === true ? { greeks: true as const } : {};
     if (scope === "instruments") {
-      this.send({ type: "subscribe", id, scope, instruments: instruments ?? [] });
+      this.send({ type: "subscribe", id, scope, instruments: instruments ?? [], ...greeksField });
     } else {
-      this.send({ type: "subscribe", id, scope });
+      this.send({ type: "subscribe", id, scope, ...greeksField });
     }
   }
 

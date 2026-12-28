@@ -164,7 +164,7 @@ describe("RestClient", () => {
   });
 
   it("maps all 36 unified S1 reason codes", () => {
-    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.76");
+    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.80");
     expect(reasonCodeName(ReasonCode.UnknownInstrument)).toBe("UnknownInstrument");
     expect(reasonCodeName(ReasonCode.InsufficientCollateral)).toBe("InsufficientCollateral");
     expect(reasonCodeName(ReasonCode.ReduceOnly)).toBe("ReduceOnly");
@@ -1068,5 +1068,128 @@ describe("RestClient", () => {
     const acct = await client.account();
     expect(acct.positionMode).toBe("hedge");
     expect(acct.settled[0]?.positionSide).toBe("long");
+  });
+
+  it("supports v1.2.80 marks includeGreeks query and status.arbitrage", async () => {
+    const mock = createMockFetch((url) => {
+      if (url.endsWith("/api/v1/status")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            runId: "run-1280",
+            phase: "live",
+            sealed: false,
+            arbitrage: {
+              started: "142",
+              executed: "138",
+            },
+          }),
+        };
+      }
+      if (url.endsWith("/api/v1/marks?includeGreeks=true")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            marks: [
+              {
+                instrument: 2,
+                instSeq: "10",
+                value: "100.00",
+                openInterest: "50",
+                status: "Active",
+              },
+              {
+                instrument: 42,
+                instSeq: "10",
+                value: "15.96",
+                openInterest: "7",
+                status: "Active",
+                greeks: {
+                  forward: "100",
+                  iv: "0.80000000001",
+                  delta: "0.579259709439",
+                  gamma: "0.009776067349",
+                  vega: "0.195521346988",
+                  theta: "-0.085707987721",
+                },
+              },
+              {
+                instrument: 43,
+                instSeq: "10",
+                value: "0",
+                openInterest: "7",
+                status: "Active",
+                greeks: {
+                  forward: "100",
+                  delta: "0",
+                  gamma: "0",
+                  vega: "0",
+                  theta: "0",
+                },
+              },
+            ],
+            feedSeq: "10",
+            releaseT: "10000",
+          }),
+        };
+      }
+      if (url.endsWith("/api/v1/marks")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            marks: [
+              {
+                instrument: 42,
+                instSeq: "10",
+                value: "15.96",
+                openInterest: "7",
+                status: "Active",
+              },
+            ],
+            feedSeq: "10",
+            releaseT: "10000",
+          }),
+        };
+      }
+      return { status: 404, body: JSON.stringify({ reason: "NotFound" }) };
+    });
+
+    const client = new RestClient({ baseUrl: "https://example.test", token: "tok", fetch: mock.fetch });
+
+    const status = await client.status();
+    expect(status.arbitrage).toEqual({ started: "142", executed: "138" });
+
+    const plainMarks = await client.marks();
+    expect(plainMarks.marks[0]?.greeks).toBeUndefined();
+
+    const offMarks = await client.marks({ includeGreeks: false });
+    expect(offMarks.marks[0]?.greeks).toBeUndefined();
+
+    const withGreeks = await client.marks({ includeGreeks: true });
+    expect(withGreeks.marks).toHaveLength(3);
+    expect(withGreeks.marks[0]?.greeks).toBeUndefined();
+    expect(withGreeks.marks[1]?.greeks).toEqual({
+      forward: "100",
+      iv: "0.80000000001",
+      delta: "0.579259709439",
+      gamma: "0.009776067349",
+      vega: "0.195521346988",
+      theta: "-0.085707987721",
+    });
+    expect(withGreeks.marks[2]?.greeks).toEqual({
+      forward: "100",
+      delta: "0",
+      gamma: "0",
+      vega: "0",
+      theta: "0",
+    });
+    expect(withGreeks.marks[2]?.greeks?.iv).toBeUndefined();
+
+    expect(mock.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      "GET https://example.test/api/v1/status",
+      "GET https://example.test/api/v1/marks",
+      "GET https://example.test/api/v1/marks",
+      "GET https://example.test/api/v1/marks?includeGreeks=true",
+    ]);
   });
 });

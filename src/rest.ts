@@ -17,6 +17,7 @@ import type {
   InstrumentAnswer,
   InstrumentsAnswer,
   MarksAnswer,
+  MarksQuery,
   MassCancelAnswer,
   MassCancelQuery,
   NewOrderBody,
@@ -253,9 +254,14 @@ export class RestClient {
 
   /**
    * All instrument marks (`GET /api/v1/marks`).
+   * Appends `?includeGreeks=true` only when `options?.includeGreeks === true`.
    */
-  public async marks(): Promise<MarksAnswer> {
-    return this.getJson<MarksAnswer>("/api/v1/marks", true);
+  public async marks(options?: MarksQuery): Promise<MarksAnswer> {
+    const params = new URLSearchParams();
+    if (options?.includeGreeks === true) {
+      params.set("includeGreeks", "true");
+    }
+    return this.getJson<MarksAnswer>("/api/v1/marks", true, params);
   }
 
   /**

@@ -5,18 +5,22 @@ import {
   decodeWsFrame,
   encodeWsFrame,
   type AccountAnswer,
+  type ArbitragePackages,
   type BookAnswer,
   type CandlesAnswer,
   type EquityAnswer,
+  type FillRow,
   type FillsAnswer,
   type FundingAnswer,
   type IndexAnswer,
   type InstrumentAnswer,
   type InstrumentDefinition,
   type InstrumentsAnswer,
+  type MarkGreeks,
   type MarksAnswer,
   type MassCancelAnswer,
   type OrderAnswer,
+  type OrderReport,
   type OrdersAnswer,
   type OrderView,
   type PositionAnswer,
@@ -148,6 +152,10 @@ describe("v1.2.60 REST contract types", () => {
       previous: SAMPLE_PREVIOUS_RUN,
       verifyMismatch: 0,
       verifyUnverifiable: 0,
+      arbitrage: {
+        started: "10",
+        executed: "9",
+      } satisfies ArbitragePackages,
       history: {
         state: "ok",
         written: "1000",
@@ -250,6 +258,21 @@ describe("v1.2.60 REST contract types", () => {
           value: "1000.50",
           openInterest: null,
           status: "Active",
+        },
+        {
+          instrument: 42,
+          instSeq: "42",
+          value: "15.96",
+          openInterest: "7",
+          status: "Active",
+          greeks: {
+            forward: "100",
+            iv: "0.80000000001",
+            delta: "0.579259709439",
+            gamma: "0.009776067349",
+            vega: "0.195521346988",
+            theta: "-0.085707987721",
+          } satisfies MarkGreeks,
         },
       ],
       feedSeq: "100",
@@ -1290,5 +1313,55 @@ describe("v1.2.60 WebSocket contract types", () => {
     };
     const encoded = JSON.parse(encodeWsFrame(outboundNewOrder)) as { reqId: string };
     expect(encoded.reqId).toBe(orderAccepted.reqRef);
+
+    // Verify OrderReport and FillRow unions cover all 20 report variants and 2 fill variants
+    const orderReports: readonly OrderReport[] = [
+      orderAccepted,
+      orderRejected,
+      fill,
+      orderDone,
+      orderReplaced,
+      replaceRejected,
+      cancelRejected,
+      massCancelReport,
+      massCancelRejected,
+      edgeReject,
+      triggerAccepted,
+      triggerRejected,
+      triggerFired,
+      triggerCancelled,
+      triggerDeferred,
+      sessionClosed,
+      adlClose,
+      liquidationStatus,
+      {
+        type: "positionModeChanged",
+        acctSeq: "100",
+        seq: "200",
+        index: 0,
+        t: "1800000040000000000",
+        session: 3,
+        replayed: false,
+        reqRef: "50",
+        reqSession: 3,
+        mode: "hedge",
+      },
+      {
+        type: "positionModeRejected",
+        acctSeq: "101",
+        seq: "201",
+        index: 0,
+        t: "1800000041000000000",
+        session: 3,
+        replayed: false,
+        reqRef: "51",
+        reqSession: 3,
+        reason: "OpenPosition",
+      },
+    ];
+    expect(orderReports).toHaveLength(20);
+
+    const fillRows: readonly FillRow[] = [fill, adlClose];
+    expect(fillRows).toHaveLength(2);
   });
 });
