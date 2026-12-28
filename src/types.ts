@@ -3,7 +3,7 @@
 /**
  * Target Xynthex server release that this client version is built and verified against.
  */
-export const XYNTHEX_SERVER_VERSION = "1.2.76" as const;
+export const XYNTHEX_SERVER_VERSION = "1.2.80" as const;
 
 /**
  * Unsigned 64-bit integer encoded as a decimal digit string (`^[0-9]+$`).
@@ -706,6 +706,11 @@ export interface HistoryStatus {
   readonly failed: string | null;
 }
 
+export interface ArbitragePackages {
+  readonly started: U64String;
+  readonly executed: U64String;
+}
+
 export interface StatusAnswer {
   readonly runId: string;
   readonly phase: RunPhase;
@@ -721,6 +726,7 @@ export interface StatusAnswer {
   readonly verifyUnverifiable?: number;
   readonly waitingFor?: WaitingFor;
   readonly waitingOn?: string;
+  readonly arbitrage?: ArbitragePackages;
   readonly history?: HistoryStatus;
 }
 
@@ -887,12 +893,26 @@ export interface ReferenceAnswer {
   readonly releaseT: U64String;
 }
 
+export interface MarkGreeks {
+  readonly forward: DecimalString;
+  readonly iv?: DecimalString;
+  readonly delta: DecimalString;
+  readonly gamma: DecimalString;
+  readonly vega: DecimalString;
+  readonly theta: DecimalString;
+}
+
+export interface MarksQuery {
+  readonly includeGreeks?: boolean;
+}
+
 export interface Mark {
   readonly instrument: number;
   readonly instSeq: U64String;
   readonly value: DecimalString;
   readonly openInterest: U64String | null;
   readonly status: InstrumentStatus;
+  readonly greeks?: MarkGreeks;
 }
 
 export interface MarksAnswer {
@@ -1136,7 +1156,7 @@ export interface OrdersAnswer {
 
 export interface OrderView {
   readonly order: OpenOrder | null;
-  readonly reports: readonly Record<string, unknown>[];
+  readonly reports: readonly OrderReport[];
 }
 
 export interface OrderAnswer {
@@ -1151,7 +1171,7 @@ export interface OrderAnswer {
   readonly status?: string;
   readonly cumQty?: U64String;
   readonly leaves?: U64String;
-  readonly reports: readonly Record<string, unknown>[];
+  readonly reports: readonly OrderReport[];
 }
 
 export interface MassCancelAnswer {
@@ -1161,12 +1181,12 @@ export interface MassCancelAnswer {
   readonly detail?: string;
   readonly orders?: number;
   readonly triggersCancelled?: number;
-  readonly reports: readonly Record<string, unknown>[];
+  readonly reports: readonly OrderReport[];
 }
 
 export interface FillsAnswer {
   readonly runId?: string;
-  readonly fills: readonly Record<string, unknown>[];
+  readonly fills: readonly FillRow[];
   readonly through: U64String;
   readonly latest: U64String;
   readonly oldest?: U64String;
@@ -1348,6 +1368,7 @@ export interface WsSubscribeFrame {
   readonly id: number;
   readonly scope: WsSubscribeScope;
   readonly instruments?: readonly number[];
+  readonly greeks?: boolean;
 }
 
 export interface WsUnsubscribeFrame {
@@ -1561,6 +1582,7 @@ export interface WsMarkFrame {
   readonly value: DecimalString;
   readonly openInterest?: U64String;
   readonly predictedFunding?: PredictedFunding;
+  readonly greeks?: MarkGreeks;
 }
 
 export interface WsFundingRateFrame {
@@ -1869,6 +1891,30 @@ export interface WsLiquidationStatusFrame extends WsReportHeader {
   readonly outcome: LiquidationOutcome;
 }
 
+export type OrderReport =
+  | WsOrderAcceptedFrame
+  | WsOrderRejectedFrame
+  | WsFillFrame
+  | WsOrderDoneFrame
+  | WsOrderReplacedFrame
+  | WsReplaceRejectedFrame
+  | WsCancelRejectedFrame
+  | WsMassCancelReportFrame
+  | WsMassCancelRejectedFrame
+  | WsEdgeRejectFrame
+  | WsTriggerAcceptedFrame
+  | WsTriggerRejectedFrame
+  | WsTriggerFiredFrame
+  | WsTriggerCancelledFrame
+  | WsTriggerDeferredFrame
+  | WsSessionClosedFrame
+  | WsAdlCloseFrame
+  | WsLiquidationStatusFrame
+  | WsPositionModeChangedFrame
+  | WsPositionModeRejectedFrame;
+
+export type FillRow = WsFillFrame | WsAdlCloseFrame;
+
 export interface WsAccountCollateralSnapshot {
   readonly seq: U64String;
   readonly t: U64String;
@@ -1881,6 +1927,7 @@ export interface WsAccountCollateralSnapshot {
   readonly margins?: readonly PositionMargin[];
   readonly positions?: readonly PositionView[];
   readonly closed?: ClosedTotals;
+  readonly greeks?: readonly UnderlyingGreeks[];
 }
 
 export interface WsAccountSnapshotFrame {

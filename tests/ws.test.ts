@@ -1384,4 +1384,255 @@ describe("WsClient with Node native WebSocket (#19)", () => {
       await server.close();
     }
   });
+
+  it("supports v1.2.80 subscribe greeks flag (omitted unless true) and golden greeks frames (#29)", async () => {
+    const client = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      WebSocketImpl: MockWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+    const connectPromise = client.connect();
+    const sock = MockWebSocket.lastInstance;
+    expect(sock).toBeDefined();
+    if (sock === undefined) {
+      return;
+    }
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      type: "welcome",
+      feed: 1,
+      protocol: 1,
+      heartbeatMs: 5000,
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await connectPromise;
+
+    // Golden vector: subscribe_account_greeks
+    client.subscribe(2, "account", { greeks: true });
+    // Option on for market data scopes
+    client.subscribe(3, "instruments", [42], { greeks: true });
+    client.subscribe(4, "all", { greeks: true });
+    // Option omitted or false MUST omit "greeks" on the wire
+    client.subscribe(5, "account");
+    client.subscribe(6, "account", { greeks: false });
+    client.subscribe(7, "instruments", [42]);
+    client.subscribe(8, "instruments", [42], { greeks: false });
+    client.subscribe(9, "all");
+    client.subscribe(10, "all", { greeks: false });
+
+    const sent = sock.sent.slice(1).map((s) => JSON.parse(s) as Record<string, unknown>);
+    expect(sent[0]).toEqual({ type: "subscribe", id: 2, scope: "account", greeks: true });
+    expect(sent[1]).toEqual({
+      type: "subscribe",
+      id: 3,
+      scope: "instruments",
+      instruments: [42],
+      greeks: true,
+    });
+    expect(sent[2]).toEqual({ type: "subscribe", id: 4, scope: "all", greeks: true });
+
+    expect(sent[3]).toEqual({ type: "subscribe", id: 5, scope: "account" });
+    expect("greeks" in (sent[3] ?? {})).toBe(false);
+    expect(sent[4]).toEqual({ type: "subscribe", id: 6, scope: "account" });
+    expect("greeks" in (sent[4] ?? {})).toBe(false);
+    expect(sent[5]).toEqual({ type: "subscribe", id: 7, scope: "instruments", instruments: [42] });
+    expect("greeks" in (sent[5] ?? {})).toBe(false);
+    expect(sent[6]).toEqual({ type: "subscribe", id: 8, scope: "instruments", instruments: [42] });
+    expect("greeks" in (sent[6] ?? {})).toBe(false);
+    expect(sent[7]).toEqual({ type: "subscribe", id: 9, scope: "all" });
+    expect("greeks" in (sent[7] ?? {})).toBe(false);
+    expect(sent[8]).toEqual({ type: "subscribe", id: 10, scope: "all" });
+    expect("greeks" in (sent[8] ?? {})).toBe(false);
+
+    // Golden vector: mark_with_greeks
+    const markWithGreeks = decodeWsFrame(
+      JSON.stringify({
+        feedSeq: "10",
+        releaseT: "10000",
+        type: "mark",
+        instrument: 42,
+        instSeq: "10",
+        eventT: "8",
+        value: "15.96",
+        openInterest: "7",
+        greeks: {
+          forward: "100",
+          iv: "0.80000000001",
+          delta: "0.579259709439",
+          gamma: "0.009776067349",
+          vega: "0.195521346988",
+          theta: "-0.085707987721",
+        },
+      }),
+    );
+    expect(markWithGreeks.type).toBe("mark");
+    if (markWithGreeks.type === "mark") {
+      expect(markWithGreeks.greeks).toEqual({
+        forward: "100",
+        iv: "0.80000000001",
+        delta: "0.579259709439",
+        gamma: "0.009776067349",
+        vega: "0.195521346988",
+        theta: "-0.085707987721",
+      });
+    }
+
+    // Golden vector: mark_with_intrinsic_greeks (no iv)
+    const markIntrinsic = decodeWsFrame(
+      JSON.stringify({
+        feedSeq: "10",
+        releaseT: "10000",
+        type: "mark",
+        instrument: 42,
+        instSeq: "10",
+        eventT: "8",
+        value: "0",
+        openInterest: "7",
+        greeks: {
+          forward: "100",
+          delta: "0",
+          gamma: "0",
+          vega: "0",
+          theta: "0",
+        },
+      }),
+    );
+    expect(markIntrinsic.type).toBe("mark");
+    if (markIntrinsic.type === "mark") {
+      expect(markIntrinsic.greeks).toEqual({
+        forward: "100",
+        delta: "0",
+        gamma: "0",
+        vega: "0",
+        theta: "0",
+      });
+      expect(markIntrinsic.greeks?.iv).toBeUndefined();
+    }
+
+    // Mark without greeks
+    const markPlain = decodeWsFrame(
+      JSON.stringify({
+        feedSeq: "10",
+        releaseT: "10000",
+        type: "mark",
+        instrument: 42,
+        instSeq: "10",
+        eventT: "8",
+        value: "1500.123400",
+      }),
+    );
+    expect(markPlain.type).toBe("mark");
+    if (markPlain.type === "mark") {
+      expect(markPlain.greeks).toBeUndefined();
+    }
+
+    // Golden vector: collateral_with_greeks
+    const collateralPayload = {
+      type: "collateral",
+      seq: "130",
+      t: "1806048000000000000",
+      cash: "1000000",
+      xyz: "0",
+      equity: "1000500",
+      collateral: "1000500",
+      im: "0",
+      mm: "0",
+      positions: [
+        {
+          positionId: "9",
+          instrument: 9,
+          lots: "30",
+          basis: "45000000",
+          entryPrice: "15",
+          mark: "15.96",
+          upnl: "2880000",
+          realised: "0",
+          fees: "3000",
+          funding: "0",
+          greeks: {
+            forward: "100",
+            iv: "0.8",
+            unit: {
+              delta: "0.579259709439",
+              gamma: "0.009776067349",
+              vega: "0.195521346988",
+              theta: "-0.085707987721",
+            },
+            position: {
+              delta: "1.737779128317",
+              gamma: "0.029328202047",
+              vega: "0.586564040964",
+              theta: "-0.257123963163",
+            },
+          },
+        },
+      ],
+      closed: {
+        realised: "0",
+        fees: "0",
+        funding: "0",
+      },
+      greeks: [
+        {
+          underlying: "XYZ",
+          delta: "1.737779128317",
+          gamma: "0.029328202047",
+          vega: "0.586564040964",
+          theta: "-0.257123963163",
+        },
+      ],
+    };
+
+    const collateralWithGreeks = decodeWsFrame(JSON.stringify(collateralPayload));
+    expect(collateralWithGreeks.type).toBe("collateral");
+    if (collateralWithGreeks.type === "collateral") {
+      expect(collateralWithGreeks.positions?.[0]?.greeks?.iv).toBe("0.8");
+      expect(collateralWithGreeks.positions?.[0]?.greeks?.unit.delta).toBe("0.579259709439");
+      expect(collateralWithGreeks.positions?.[0]?.greeks?.position.theta).toBe("-0.257123963163");
+      expect(collateralWithGreeks.greeks).toEqual([
+        {
+          underlying: "XYZ",
+          delta: "1.737779128317",
+          gamma: "0.029328202047",
+          vega: "0.586564040964",
+          theta: "-0.257123963163",
+        },
+      ]);
+    }
+
+    // AccountSnapshot.collateral with greeks
+    const collateralSnap = {
+      seq: collateralPayload.seq,
+      t: collateralPayload.t,
+      cash: collateralPayload.cash,
+      xyz: collateralPayload.xyz,
+      equity: collateralPayload.equity,
+      collateral: collateralPayload.collateral,
+      im: collateralPayload.im,
+      mm: collateralPayload.mm,
+      positions: collateralPayload.positions,
+      closed: collateralPayload.closed,
+      greeks: collateralPayload.greeks,
+    };
+    const accountSnapWithGreeks = decodeWsFrame(
+      JSON.stringify({
+        type: "accountSnapshot",
+        id: 2,
+        seq: "130",
+        t: "1806048000000000000",
+        orders: [],
+        positions: [{ positionId: "9", instrument: 9, lots: "30" }],
+        collateral: collateralSnap,
+        liquidation: null,
+      }),
+    );
+    expect(accountSnapWithGreeks.type).toBe("accountSnapshot");
+    if (accountSnapWithGreeks.type === "accountSnapshot") {
+      expect(accountSnapWithGreeks.collateral?.positions?.[0]?.greeks?.forward).toBe("100");
+      expect(accountSnapWithGreeks.collateral?.greeks?.[0]?.underlying).toBe("XYZ");
+    }
+
+    await client.close();
+  });
 });

@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/%40quantstratum%2Fxynthex)](https://www.npmjs.com/package/@quantstratum/xynthex)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-js)](https://github.com/quantstratum/xynthex-js/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.76-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.76)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.80-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.80)
 [![Node.js](https://img.shields.io/badge/node-26%2B-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/stargazers)
@@ -23,6 +23,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `@quantstratum/xynthex` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.10.x` | `1.2.80` | `1.2.80` (25 trading + 11 auth paths) | `22617` v5 / FIXP `2748` v0 | `FIX.4.4` + `77`/`q`/`r`/`20021` |
 | `0.9.x` | `1.2.76` | `1.2.76` (25 trading + 11 auth paths) | `22617` v5 / FIXP `2748` v0 | `FIX.4.4` + `77`/`q`/`r`/`20021` |
 | `0.8.x` | `1.2.62` | `1.2.62` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
 | `0.7.x` | `1.2.61` | `1.2.61` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -128,7 +129,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.9.0
+npm install github:quantstratum/xynthex-js#v0.10.0
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -602,6 +603,40 @@ try {
   oe.close();
 }
 ```
+
+## Option Greeks
+
+Xynthex exposes undiscounted Black-76 option Greeks (`forward`, optional `iv` — absent at the intrinsic limit — `delta`, `gamma`, `vega`, `theta` as exact decimal strings) through three opt-in surfaces (all off by default so callers that do not request Greeks pay zero overhead):
+
+1. **REST marks snapshot (`GET /api/v1/marks?includeGreeks=true`)**:
+   ```ts
+   const { marks } = await rest.marks({ includeGreeks: true });
+   for (const m of marks) {
+     if (m.greeks !== undefined) {
+       console.log(m.instrument, m.value, m.greeks.iv ?? "intrinsic", m.greeks.delta);
+     }
+   }
+   ```
+   Option marks carry `greeks: MarkGreeks`; linear instruments (spot, perpetuals, futures) omit `greeks`.
+
+2. **REST positions (`GET /api/v1/positions?includeGreeks=true` & `GET /api/v1/positions/{positionId}?includeGreeks=true`)**:
+   ```ts
+   const { positions, greeks } = await rest.positions({ includeGreeks: true });
+   // Each option position carries `position.greeks` (`PositionGreeks`: `forward`, optional `iv`, `unit`, `position`).
+   // `greeks` (`UnderlyingGreeks[]`) sums portfolio delta/gamma/vega/theta per underlying.
+   ```
+
+3. **WebSocket live streams (`WsClient.subscribe(..., { greeks: true })`)**:
+   ```ts
+   // Market data marks (`instruments` or `all` scope): option `mark` frames carry `greeks: MarkGreeks`
+   ws.subscribe(1, "instruments", [42], { greeks: true });
+   ws.subscribe(2, "all", { greeks: true });
+
+   // Account collateral & positions (`account` scope): `collateral` and `accountSnapshot.collateral`
+   // carry `positions[].greeks` (`PositionGreeks`) and portfolio `greeks` (`UnderlyingGreeks[]`)
+   ws.subscribe(3, "account", { greeks: true });
+   ```
+   When `greeks` is omitted or `false`, `"greeks"` is not sent on the wire so pre-1.2.80 servers receive the exact legacy `subscribe` frame.
 
 ## Hedge Mode
 
