@@ -3,7 +3,7 @@
 /**
  * Target Xynthex server release that this client version is built and verified against.
  */
-export const XYNTHEX_SERVER_VERSION = "1.2.80" as const;
+export const XYNTHEX_SERVER_VERSION = "1.2.83" as const;
 
 /**
  * Unsigned 64-bit integer encoded as a decimal digit string (`^[0-9]+$`).
@@ -46,7 +46,7 @@ export interface Dec128 {
 }
 
 /**
- * Unified Xynthex S1 reason codes (`0..35`) shared across REST, WebSocket, FIX 4.4, and SBE.
+ * Unified Xynthex S1 reason codes (`0..36`) shared across REST, WebSocket, FIX 4.4, and SBE.
  */
 export const ReasonCode = {
   UnknownInstrument: 0,
@@ -85,6 +85,7 @@ export const ReasonCode = {
   ReduceOnlyWouldIncrease: 33,
   UnknownPosition: 34,
   PositionSide: 35,
+  InvalidDisplayQty: 36,
 } as const;
 
 export type ReasonCodeValue = (typeof ReasonCode)[keyof typeof ReasonCode];
@@ -126,10 +127,11 @@ export const REASON_CODE_NAMES: Readonly<Record<number, string>> = {
   [ReasonCode.ReduceOnlyWouldIncrease]: "ReduceOnlyWouldIncrease",
   [ReasonCode.UnknownPosition]: "UnknownPosition",
   [ReasonCode.PositionSide]: "PositionSide",
+  [ReasonCode.InvalidDisplayQty]: "InvalidDisplayQty",
 };
 
 /**
- * Look up the canonical S1 reason name for a numeric code (`0..35`).
+ * Look up the canonical S1 reason name for a numeric code (`0..36`).
  */
 export function reasonCodeName(code: number): string | undefined {
   return REASON_CODE_NAMES[code];
@@ -944,10 +946,20 @@ export interface FundingAnswer {
   readonly releaseT: U64String;
 }
 
+export interface LevelOrder {
+  readonly orderId: U64String;
+  readonly qty: U64String;
+}
+
 export interface BookLevel {
   readonly side: BookSide;
   readonly price: U128String;
   readonly qty: U64String;
+  readonly orders?: readonly LevelOrder[] | null;
+}
+
+export interface BookQuery {
+  readonly orders?: boolean;
 }
 
 export interface BookSnapshot {
@@ -1100,6 +1112,7 @@ export interface NewOrderBody {
   readonly postOnly?: boolean;
   readonly reduceOnly?: boolean;
   readonly positionSide?: PositionSide;
+  readonly displayQty?: BigIntInput;
 }
 
 export interface ReplaceBody {
@@ -1144,6 +1157,7 @@ export interface OpenOrder {
   readonly instrument: number;
   readonly side: WsSide;
   readonly positionSide?: PositionSide;
+  readonly displayQty?: U64String;
   readonly price: U128String;
   readonly leaves: U64String;
   readonly cumQty: U64String;
@@ -1369,6 +1383,7 @@ export interface WsSubscribeFrame {
   readonly scope: WsSubscribeScope;
   readonly instruments?: readonly number[];
   readonly greeks?: boolean;
+  readonly orders?: boolean;
 }
 
 export interface WsUnsubscribeFrame {
@@ -1402,6 +1417,7 @@ export interface WsNewOrderFrame {
   readonly postOnly?: boolean;
   readonly reduceOnly?: boolean;
   readonly positionSide?: PositionSide;
+  readonly displayQty?: U64String;
 }
 
 export interface WsCancelOrderFrame {
@@ -1712,6 +1728,7 @@ export interface WsOrderAcceptedFrame extends WsOrderHeader {
   readonly reqRef: U64String;
   readonly reqSession: number;
   readonly limit: U128String;
+  readonly displayQty?: U64String;
 }
 
 export interface WsOrderRejectedFrame extends WsOrderHeader {
@@ -1955,6 +1972,7 @@ export interface WsOpenOrderFrame {
   readonly instrument: number;
   readonly side: WsSide;
   readonly positionSide?: PositionSide;
+  readonly displayQty?: U64String;
   readonly price: U128String;
   readonly leaves: U64String;
   readonly cumQty: U64String;

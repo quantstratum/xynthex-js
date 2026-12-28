@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/%40quantstratum%2Fxynthex)](https://www.npmjs.com/package/@quantstratum/xynthex)
 [![Release](https://img.shields.io/github/v/release/quantstratum/xynthex-js)](https://github.com/quantstratum/xynthex-js/releases)
-[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.80-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.80)
+[![Xynthex Server](https://img.shields.io/badge/xynthex%20server-v1.2.83-purple)](https://github.com/quantstratum/xynthex/releases/tag/v1.2.83)
 [![Node.js](https://img.shields.io/badge/node-26%2B-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue.svg)](./tsconfig.json)
 [![Stars](https://img.shields.io/github/stars/quantstratum/xynthex-js.svg)](https://github.com/quantstratum/xynthex-js/stargazers)
@@ -23,6 +23,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 
 | `@quantstratum/xynthex` | Xynthex Server | OpenAPI | SBE Schema | FIX 4.4 |
 |---|---|---|---|---|
+| `0.11.x` | `1.2.83` | `1.2.83` (25 trading + 11 auth paths) | `22617` v6 / FIXP `2748` v0 | `FIX.4.4` + `77`/`111`/`q`/`r`/`20021` |
 | `0.10.x` | `1.2.80` | `1.2.80` (25 trading + 11 auth paths) | `22617` v5 / FIXP `2748` v0 | `FIX.4.4` + `77`/`q`/`r`/`20021` |
 | `0.9.x` | `1.2.76` | `1.2.76` (25 trading + 11 auth paths) | `22617` v5 / FIXP `2748` v0 | `FIX.4.4` + `77`/`q`/`r`/`20021` |
 | `0.8.x` | `1.2.62` | `1.2.62` (24 trading + 11 auth paths) | `22617` v4 / FIXP `2748` v0 | `FIX.4.4` + `q`/`r`/`20021` |
@@ -46,17 +47,18 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 - **All Five Xynthex TLS Gateways in One Package**:
   - **REST API (`RestClient`)**: Full access to `/auth/config` and every `/api/v1/*` route (exchange status with `HistoryStatus.accountDropped`, OpenAPI 3.1.0 spec, current run metadata, paginated run history (`runs()`), instruments with `runId`, reference snapshot, marks, funding, L2 books, trades, OHLCV candles, index bars, open orders, order placement by `instrument` or `symbol`, replace/cancel/mass-cancel, triggers, fills with optional `adl` and `runId` filtering, session lifecycle, account snapshot (`account()`, including `collateral.closed` (`ClosedTotals`), `previousRun`, and `settled[].atRunStart`), paginated/filtered positions with optional Greeks (`positions()`, `position()`), and account equity).
   - **WebSocket (`WsClient`)**: Real-time market data subscriptions (`instruments`, `all`, `reference`, `definitions`) and full order-entry session lifecycle (`openSession` with optional session `takeover`, `closeSession`, `newOrder` with optional `postOnly`/`reduceOnly`, `cancelOrder`, `replaceOrder`, `massCancel`, `reportReplayRequest`, `placeTrigger`, `cancelTrigger`), including `collateral.closed` (`ClosedTotals`) on `collateral` and `accountSnapshot` frames, `expired` and `priceBand` cancel reasons, `takenOver` session close reason, and `settled.atRunStart`, with async iteration and listener hooks.
-  - **FIX 4.4 (`FixClient`)**: Complete tag-value encoder, streaming checksum-verified decoder, and TLS session client supporting `Logon (35=A)`, `Logout (35=5)`, `Heartbeat (35=0)`, `TestRequest (35=1)`, `NewOrderSingle (35=D)` (with `ExecInst (18)` for post-only/reduce-only and `OcoGroup (20021)`), `OrderCancelRequest (35=F)`, `OrderCancelReplaceRequest (35=G)`, `OrderMassCancelRequest (35=q)` / `OrderMassCancelReport (35=r)`, `SecurityListRequest (35=x)`, and `AccountReportRequest (35=U1)`.
-  - **SBE Market Data (`SbeMdClient`)**: Binary SBE 1.0 (schema `22617` v5) feed client with 4-byte little-endian framing covering all 24 market-data templates (`MdLogon`, `MdSubscribe`, book snapshots/deltas, trades, marks, funding, index, option forwards, fixings, settlements, and definitions).
-  - **SBE Order Entry / FIXP (`SbeOeClient`)**: Low-latency binary order entry over SBE 1.0 (schema `22617` v5, backward-compatible with v4, templates `100..130`, including `NewOrder.execInst` long/short leg bits, `PlaceTrigger.positionSide`, `MassCancel (107)`, and `MassCancelReport (130)`) wrapped in FIXP session framing (schema `2748` v0, templates `1..18`) and 6-byte big-endian SOFH (`0xEB50`).
+  - **FIX 4.4 (`FixClient`)**: Complete tag-value encoder, streaming checksum-verified decoder, and TLS session client supporting `Logon (35=A)`, `Logout (35=5)`, `Heartbeat (35=0)`, `TestRequest (35=1)`, `NewOrderSingle (35=D)` (with `ExecInst (18)` for post-only/reduce-only, `MaxFloor (111)` for iceberg display quantity, and `OcoGroup (20021)`), `OrderCancelRequest (35=F)`, `OrderCancelReplaceRequest (35=G)`, `OrderMassCancelRequest (35=q)` / `OrderMassCancelReport (35=r)`, `SecurityListRequest (35=x)`, and `AccountReportRequest (35=U1)`.
+  - **SBE Market Data (`SbeMdClient`)**: Binary SBE 1.0 (schema `22617` v6, backward-compatible with v5/v4) feed client with 4-byte little-endian framing covering all 25 market-data templates (`MdLogon`, `MdSubscribe` with optional `orders`, book snapshots/deltas, `BookOrders (25)`, trades, marks, funding, index, option forwards, fixings, settlements, and definitions).
+  - **SBE Order Entry / FIXP (`SbeOeClient`)**: Low-latency binary order entry over SBE 1.0 (schema `22617` v6, backward-compatible with v5/v4, templates `100..130`, including `NewOrder.displayQty`, `OrderAccepted.displayQty`, `NewOrder.execInst` long/short leg bits, `PlaceTrigger.positionSide`, `MassCancel (107)`, and `MassCancelReport (130)`) wrapped in FIXP session framing (schema `2748` v0, templates `1..18`) and 6-byte big-endian SOFH (`0xEB50`).
+  - **Local Order Book (`LocalBook`)**: Maintains price levels and per-level FIFO resting order queues across REST `BookSnapshot`, WebSocket `bookSnapshot`/`bookDelta`, and SBE-MD `BookSnapshot`/`BookDelta`/`BookOrders` (with multi-part assembly and `instSeq` ordering), exposing `findOrder(orderId)` for queue-position and lots-ahead lookup.
 - **Zero Runtime Dependencies**:
   - Relies exclusively on Node.js 26+ built-in `fetch`, `WebSocket`, `node:tls`, `node:crypto`, `DataView`, and `BigInt`. No `ws`, `axios`, `undici`, or binary-codec packages to audit or bundle.
 - **Exact Numeric & Financial Wire Fidelity**:
   - Preserves exact 64-bit and 128-bit integer units (`Ticks`, `Lots`, `CashQ`, `BaseQ`) and fixed-point decimals (`Dec128`, `DecimalString`) using `bigint` and decimal digit strings, avoiding IEEE-754 `number` rounding on prices, quantities, and ledger balances.
 - **Strict TypeScript ESM + Declarations**:
   - Compiled with `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, and strict type-checked ESLint rules, shipping clean ESM modules and `.d.ts` declarations (`@quantstratum/xynthex` and `@quantstratum/xynthex/sbe`).
-- **Unified S1 Reason Codes (`0..35`) & Typed Error Hierarchy**:
-  - Exports the canonical `ReasonCode` map (`0..35`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `UnknownPosition`, and `PositionSide`), `reasonCodeName()` lookup, `positionModeRejectReason()` helper for 409 conflicts, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`/`text`/`subCode`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError`).
+- **Unified S1 Reason Codes (`0..36`) & Typed Error Hierarchy**:
+  - Exports the canonical `ReasonCode` map (`0..36`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `UnknownPosition`, `PositionSide`, and `InvalidDisplayQty`), `reasonCodeName()` lookup, `positionModeRejectReason()` helper for 409 conflicts, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`/`text`/`subCode`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError`).
 
 ## Architecture
 
@@ -65,7 +67,7 @@ flowchart LR
     App["Trading Bot / Application\n(@quantstratum/xynthex)"] --> REST["RestClient\n(native fetch)"]
     App --> WS["WsClient\n(native WebSocket)"]
     App --> FIX["FixClient\n(node:tls, FIX 4.4)"]
-    App --> SBEMD["SbeMdClient\n(node:tls, SBE 22617 v5)"]
+    App --> SBEMD["SbeMdClient\n(node:tls, SBE 22617 v6)"]
     App --> SBEOE["SbeOeClient\n(node:tls, FIXP 2748 + SOFH)"]
 
     REST -->|"HTTPS :443 /api/v1/* & /auth/config"| Venue["Xynthex Exchange\nxynthex.quantstratum.com"]
@@ -79,17 +81,18 @@ flowchart LR
 
 | Module | Role | Key Exports |
 |---|---|---|
-| `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..35`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `PositionMode`, `PositionSide`, `PositionModeBody`, `positionSideToSbe`, `positionSideFromSbe`, `positionSideToFixEffect`, `positionSideFromFixEffect`, `EXEC_INST_LONG_LEG`, `EXEC_INST_SHORT_LEG`, `SbeTriggerRejectReason`, `RunsAnswer`, `AccountAnswer`, `PositionView`, `WsServerFrame` |
+| `src/types.ts` | Exact wire types, REST/WS frame unions, SBE wire enums, and S1 `ReasonCode` (`0..36`) | `BigIntInput`, `Dec128`, `ReasonCode`, `reasonCodeName`, `LevelOrder`, `BookQuery`, `PositionMode`, `PositionSide`, `PositionModeBody`, `positionSideToSbe`, `positionSideFromSbe`, `positionSideToFixEffect`, `positionSideFromFixEffect`, `EXEC_INST_LONG_LEG`, `EXEC_INST_SHORT_LEG`, `SbeTriggerRejectReason`, `RunsAnswer`, `AccountAnswer`, `PositionView`, `WsServerFrame` |
 | `src/errors.ts` | Structured error hierarchy for HTTP, auth, framing, session, slow-consumer, heartbeat-timeout, and binary codec failures | `XynthexError`, `ApiError`, `AuthError`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError` |
 | `src/auth.ts` | Native `fetch` account & API key client (`/auth/*`) and `bootstrapGuest` helper | `AuthClient`, `AuthClientOptions`, `bootstrapGuest`, `BootstrapGuestOptions`, `GuestSession`, `redactCreatedApiKey`, `redactGatewayToken` |
 | `src/rest.ts` | Native `fetch` REST client for `/auth/config` and all `/api/v1/*` endpoints | `RestClient`, `RestClientOptions`, `DEFAULT_REST_BASE_URL` |
-| `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, bounded unread queue, handshake, and async iterator | `WsClient`, `WsClientOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES`, `DEFAULT_WS_MAX_QUEUE` |
+| `src/ws.ts` | Native `WebSocket` client, 64 KiB frame guard, bounded unread queue, handshake, and async iterator | `WsClient`, `WsClientOptions`, `WsSubscribeOptions`, `encodeWsFrame`, `decodeWsFrame`, `MAX_WS_CLIENT_FRAME_BYTES`, `DEFAULT_WS_MAX_QUEUE` |
+| `src/book.ts` | Local order book with per-level FIFO order queue tracking across REST, WS, and SBE-MD | `LocalBook`, `LocalBookLevel`, `LocalBookOrder`, `OrderQueuePosition` |
 | `src/trading.ts` | Pure close/TP-SL planners and composite trading actions over REST and WebSocket | `planClosePosition`, `planCloseAll`, `buildTpSlTickets`, `RestTrading`, `WsTrading`, `ClosePositionResult`, `CloseAllResult`, `CancelAllResult`, `TpSlResult`, `ReplaceTriggersResult`, `PlaceAgainGroupResult` |
 | `src/fix.ts` | FIX 4.4 tag-value encoder, streaming checksum decoder, and TLS session client | `FixClient`, `FixClientOptions`, `encodeFixMessage`, `decodeFixMessage`, `parseFixMessage`, `FixFrameBuffer` |
-| `src/sbe/codec.ts` | SOFH (`0xEB50`) and 4-byte LE framing, SBE headers, 128-bit integers, and `Dec128` codecs | `SofhFrameBuffer`, `LenPrefixFrameBuffer`, `encodeSofhFrame`, `readDec128`, `writeTicks128`, `SBE_APP_SCHEMA_ID`, `FIXP_SCHEMA_ID` |
+| `src/sbe/codec.ts` | SOFH (`0xEB50`) and 4-byte LE framing, SBE headers, 128-bit integers, and `Dec128` codecs | `SofhFrameBuffer`, `LenPrefixFrameBuffer`, `encodeSofhFrame`, `readDec128`, `writeTicks128`, `SBE_APP_SCHEMA_ID`, `SBE_APP_SCHEMA_VERSION`, `FIXP_SCHEMA_ID` |
 | `src/sbe/fixp.ts` | FIXP session layer (schema `2748` v0, templates `1..18`) encoders and decoders | `FixpTemplate`, `encodeFixpNegotiate`, `encodeFixpEstablish`, `encodeFixpTerminate`, `decodeFixpMessage` |
-| `src/sbe/md.ts` | SBE Market Data (schema `22617` v5, templates `1..24`) codecs and TLS streaming client | `SbeMdClient`, `SbeMdTemplate`, `encodeMdLogon`, `encodeMdSubscribe`, `decodeSbeMdMessage` |
-| `src/sbe/oe.ts` | SBE Order Entry (schema `22617` v5, templates `100..130`) codecs and FIXP TLS client | `SbeOeClient`, `SbeOeTemplate`, `encodeNewOrder`, `encodeCancelOrder`, `encodeMassCancel`, `decodeSbeOeFrame` |
+| `src/sbe/md.ts` | SBE Market Data (schema `22617` v6, templates `1..25`) codecs and TLS streaming client | `SbeMdClient`, `SbeMdTemplate`, `SbeBookOrder`, `encodeMdLogon`, `encodeMdSubscribe`, `decodeSbeMdMessage` |
+| `src/sbe/oe.ts` | SBE Order Entry (schema `22617` v6, templates `100..130`) codecs and FIXP TLS client | `SbeOeClient`, `SbeOeTemplate`, `encodeNewOrder`, `encodeCancelOrder`, `encodeMassCancel`, `decodeSbeOeFrame` |
 
 ## Live Public Instance & Endpoints
 
@@ -101,8 +104,8 @@ A public Xynthex venue is hosted at **[https://xynthex.quantstratum.com](https:/
 | **REST API** | `https://xynthex.quantstratum.com/api/v1/*` | HTTPS JSON (`GET`/`POST`/`PUT`/`DELETE`, native `fetch`) | `Authorization: Bearer <token>` (public for `/status`, `/openapi.json`) | HTTP |
 | **WebSocket** | `wss://xynthex.quantstratum.com/ws` | WSS JSON text frames (native `WebSocket`) | `token` field in `hello` frame | `65,536` bytes (`MAX_WS_CLIENT_FRAME_BYTES`) |
 | **FIX 4.4 Order Entry** | `xynthex.quantstratum.com:9878` | FIX 4.4 tag-value over `node:tls` | `SenderCompID=ACC<id>`, `Username(553)=<id>`, `Password(554)=<token>` | Checksum-verified FIX stream |
-| **SBE Order Entry / FIXP** | `xynthex.quantstratum.com:9879` | SBE 1.0 (`22617` v5) + FIXP (`2748` v0), 6B BE SOFH `0xEB50` over `node:tls` | `Credentials (100)` in FIXP Negotiate and Establish | `4,096` bytes (`SBE_OE_MAX_FRAME`) |
-| **SBE Market Data** | `xynthex.quantstratum.com:9880` | SBE 1.0 (`22617` v5), 4B LE length prefix over `node:tls` | `token` in `MdLogon (1)` | `65,536` bytes (`SBE_MD_MAX_FRAME`) |
+| **SBE Order Entry / FIXP** | `xynthex.quantstratum.com:9879` | SBE 1.0 (`22617` v6) + FIXP (`2748` v0), 6B BE SOFH `0xEB50` over `node:tls` | `Credentials (100)` in FIXP Negotiate and Establish | `4,096` bytes (`SBE_OE_MAX_FRAME`) |
+| **SBE Market Data** | `xynthex.quantstratum.com:9880` | SBE 1.0 (`22617` v6), 4B LE length prefix over `node:tls` | `token` in `MdLogon (1)` | `65,536` bytes (`SBE_MD_MAX_FRAME`) |
 
 ## Exact Units & Wire Numeric Model
 
@@ -129,7 +132,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.10.0
+npm install github:quantstratum/xynthex-js#v0.11.0
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -688,7 +691,55 @@ await trading.closePosition(2, { positionSide: "short" });
 Across protocols:
 - **REST & WebSocket**: pass `positionSide: "long" | "short"` on derivative orders and triggers; switch modes via `RestClient.setPositionMode()` or `WsClient.setPositionMode()`.
 - **FIX 4.4**: pass `positionSide` to `FixClient.newOrderSingle()` to emit `PositionEffect (77)` (`O` opens, `C` closes); `parseFixMessage()` exposes both `positionEffect` and derived `positionSide` on `ExecutionReport (8)`.
-- **SBE (schema `22617` v5)**: set `EXEC_INST_LONG_LEG` (`4`) or `EXEC_INST_SHORT_LEG` (`8`) (or `positionSide`) on `encodeNewOrder`, and `positionSide` (`SbePositionSide`) on `encodePlaceTrigger`. Decoders remain backward-compatible with v4 frames.
+- **SBE (schema `22617` v6)**: set `EXEC_INST_LONG_LEG` (`4`) or `EXEC_INST_SHORT_LEG` (`8`) (or `positionSide`) on `encodeNewOrder`, and `positionSide` (`SbePositionSide`) on `encodePlaceTrigger`. Decoders remain backward-compatible with v5 and v4 frames.
+
+## Iceberg Orders
+
+A resting `limit` `gtc` order can specify a display quantity (`displayQty` in REST/WS/SBE, `MaxFloor (111)` in FIX) so only that many lots show in the public book at a time. When the visible tranche fills, the venue replenishes the same quantity at the back of the price level's queue until the order is filled. Invalid display quantities (zero, below `minQty`, above `qty`, below `qty / 100`, or on non-resting orders) are rejected with `InvalidDisplayQty` (S1 code `36`).
+
+Across protocols:
+- **REST**: pass `displayQty` on `RestClient.placeOrder()`. Returned on `orderAccepted`, `GET /api/v1/orders`, and `GET /api/v1/orders/{orderId}`.
+- **WebSocket**: pass `displayQty` on `WsClient.newOrder()`. Returned on `orderAccepted`, `openOrder`, and `accountSnapshot.orders`.
+- **FIX 4.4**: pass `maxFloor` on `FixClient.newOrderSingle()` (emits `MaxFloor (111)`), optionally restate on `FixClient.replaceOrder()`, and read `maxFloor` on parsed `ExecutionReport (8)`.
+- **SBE (schema `22617` v6)**: pass `displayQty` (`bigint`) on `encodeNewOrder()` / `SbeOeClient.newOrder()` (`0n` for a plain order), and read `displayQty` on `OrderAccepted (111)`.
+
+```ts
+await rest.placeOrder({
+  clOrdId: 2001n,
+  symbol: "XYZ-USDC",
+  side: "buy",
+  qty: 100n,
+  ordType: "limit",
+  price: 100_000n,
+  tif: "gtc",
+  displayQty: 10n,
+});
+```
+
+## Book by Orders & Local Queue Tracking (`LocalBook`)
+
+Clients can opt in to receive each price level's resting FIFO order queue (first to trade first, each with `orderId` and visible `qty`) alongside aggregated levels:
+
+- **REST**: `await rest.book(instrumentId, { orders: true })` appends `?orders=true` so each `BookLevel` includes `orders: LevelOrder[]`.
+- **WebSocket**: `ws.subscribe(1, "instruments", [instrumentId], { orders: true })` (or scope `"all"`) omits `"orders"` unless `true`.
+- **SBE-MD (schema `22617` v6)**: `md.subscribe(1, SbeScope.Instruments, [instrumentId], { orders: true })` sets `Subscribe.orders = 1` and delivers `BookOrders (25)` after each `BookSnapshot (10)` and `BookDelta (11)` under the same `instSeq`.
+- **Local Book (`LocalBook`)**: tracks price levels and per-level order queues across REST, WebSocket, and SBE-MD (including multi-part frames and `instSeq` ordering), and locates any resting order with `findOrder(orderId)`:
+
+```ts
+import { LocalBook } from "@quantstratum/xynthex";
+
+const book = new LocalBook(42);
+const { book: snapshot } = await rest.book(42, { orders: true });
+book.apply(snapshot);
+
+// Later, apply live WS bookSnapshot/bookDelta or SBE BookSnapshot/BookDelta/BookOrders:
+// book.apply(frame);
+
+const pos = book.findOrder(5001n);
+if (pos !== undefined) {
+  console.log(pos.side, pos.price, "index:", pos.index, "ahead:", pos.aheadQty, "qty:", pos.qty);
+}
+```
 
 ## Repository Layout
 
@@ -696,19 +747,20 @@ Across protocols:
 xynthex-js/
 ├── src/
 │   ├── index.ts          # Public barrel exports (@quantstratum/xynthex)
-│   ├── types.ts          # Exact wire types, enums, and ReasonCode (0..35)
+│   ├── types.ts          # Exact wire types, enums, and ReasonCode (0..36)
 │   ├── errors.ts         # Typed XynthexError hierarchy (incl. AuthError)
 │   ├── auth.ts           # Native fetch account & API key client (/auth/*) + bootstrapGuest
 │   ├── rest.ts           # Native fetch REST client (/api/v1/* + /auth/config)
 │   ├── ws.ts             # Native WebSocket client (/ws)
+│   ├── book.ts           # Local order book & FIFO queue tracker (LocalBook)
 │   ├── trading.ts        # Pure close/TP-SL planners and RestTrading / WsTrading actions
 │   ├── fix.ts            # FIX 4.4 encoder, decoder, and TLS client
 │   └── sbe/
 │       ├── index.ts      # SBE subpath barrel exports (@quantstratum/xynthex/sbe)
 │       ├── codec.ts      # SOFH, 4B LE framing, SBE header, 128-bit & Dec128 codecs
 │       ├── fixp.ts       # FIXP session schema 2748 v0 templates (1..18)
-│       ├── md.ts         # SBE-MD schema 22617 v5 templates (1..24) & TLS client
-│       └── oe.ts         # SBE-OE schema 22617 v5 templates (100..130) & FIXP TLS client
+│       ├── md.ts         # SBE-MD schema 22617 v6 templates (1..25) & TLS client
+│       └── oe.ts         # SBE-OE schema 22617 v6 templates (100..130) & FIXP TLS client
 ├── tests/
 │   ├── auth.test.ts      # AuthClient, bigint deposit, cookie, redaction, and bootstrapGuest tests
 │   ├── rest.test.ts      # REST client unit and error-handling tests

@@ -808,4 +808,148 @@ describe("FIX 4.4 codec and FixClient", () => {
 
     client.close();
   });
+
+  it("encodes MaxFloor (111) on NewOrderSingle (D) and Replace (G), and parses it on ExecutionReport (8)", async () => {
+    const serverRead = new PassThrough();
+    const clientRead = new PassThrough();
+    const sent: Uint8Array[] = [];
+    serverRead.on("data", (chunk: Buffer) => {
+      sent.push(new Uint8Array(chunk));
+    });
+
+    const duplex = new PassThrough();
+    duplex.write = ((chunk: Uint8Array | string) => {
+      serverRead.write(chunk);
+      return true;
+    }) as typeof duplex.write;
+    clientRead.on("data", (chunk: Buffer) => {
+      duplex.emit("data", chunk);
+    });
+
+    const client = new FixClient({
+      accountId: 42,
+      token: "tok",
+      connectTransport: () => Promise.resolve(duplex),
+    });
+    await client.connect();
+
+    // NewOrderSingle with maxFloor emits tag 111
+    client.newOrderSingle({
+      clOrdId: 13n,
+      symbol: "XYZ-USDC",
+      side: "1",
+      orderQty: 10n,
+      maxFloor: 2n,
+      ordType: "2",
+      price: "30.01",
+      timeInForce: "1",
+    });
+
+    // Plain NewOrderSingle omits tag 111
+    client.newOrderSingle({
+      clOrdId: 14n,
+      symbol: "XYZ-USDC",
+      side: "1",
+      orderQty: 10n,
+      ordType: "2",
+      price: "30.01",
+      timeInForce: "1",
+    });
+
+    // ReplaceOrder with optional maxFloor restatement
+    client.replaceOrder({
+      clOrdId: 15n,
+      origClOrdId: 13n,
+      symbol: "XYZ-USDC",
+      side: "1",
+      orderQty: 12n,
+      maxFloor: 2n,
+      price: "30.01",
+    });
+
+    // ReplaceOrder without maxFloor omits tag 111
+    client.replaceOrder({
+      clOrdId: 16n,
+      origClOrdId: 14n,
+      symbol: "XYZ-USDC",
+      side: "1",
+      orderQty: 8n,
+      price: "30.00",
+    });
+
+    const buf = new FixFrameBuffer();
+    const allBytes = Buffer.concat(sent);
+    const msgs = buf.push(new Uint8Array(allBytes));
+    expect(msgs).toHaveLength(4);
+    expect(msgs[0]?.get(111)).toBe("2");
+    expect(msgs[1]?.get(111)).toBeUndefined();
+    expect(msgs[2]?.get(111)).toBe("2");
+    expect(msgs[3]?.get(111)).toBeUndefined();
+
+    // ExecutionReport (8) with and without tag 111
+    const erWithFloor = parseFixMessage(
+      decodeFixMessage(
+        encodeFixMessage(
+          {
+            msgType: "8",
+            msgSeqNum: 1,
+            senderCompId: "XYNTHEX",
+            targetCompId: "ACC42",
+            sendingTime: "20261228-12:00:00.000",
+          },
+          [
+            { tag: 37, value: "5001" },
+            { tag: 11, value: "13" },
+            { tag: 17, value: "1.0" },
+            { tag: 150, value: "0" },
+            { tag: 39, value: "0" },
+            { tag: 55, value: "XYZ-USDC" },
+            { tag: 54, value: "1" },
+            { tag: 38, value: "10" },
+            { tag: 111, value: "2" },
+            { tag: 44, value: "30.01" },
+            { tag: 151, value: "10" },
+            { tag: 14, value: "0" },
+          ],
+        ),
+      ),
+    );
+    expect(erWithFloor.kind).toBe("executionReport");
+    if (erWithFloor.kind === "executionReport") {
+      expect(erWithFloor.maxFloor).toBe("2");
+    }
+
+    const erPlain = parseFixMessage(
+      decodeFixMessage(
+        encodeFixMessage(
+          {
+            msgType: "8",
+            msgSeqNum: 2,
+            senderCompId: "XYNTHEX",
+            targetCompId: "ACC42",
+            sendingTime: "20261228-12:00:00.000",
+          },
+          [
+            { tag: 37, value: "5002" },
+            { tag: 11, value: "14" },
+            { tag: 17, value: "2.0" },
+            { tag: 150, value: "0" },
+            { tag: 39, value: "0" },
+            { tag: 55, value: "XYZ-USDC" },
+            { tag: 54, value: "1" },
+            { tag: 38, value: "10" },
+            { tag: 44, value: "30.01" },
+            { tag: 151, value: "10" },
+            { tag: 14, value: "0" },
+          ],
+        ),
+      ),
+    );
+    expect(erPlain.kind).toBe("executionReport");
+    if (erPlain.kind === "executionReport") {
+      expect(erPlain.maxFloor).toBeUndefined();
+    }
+
+    client.close();
+  });
 });

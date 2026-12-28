@@ -52,6 +52,12 @@ export interface WsSubscribeOptions {
    * Off by default; `"greeks"` is omitted on the wire unless `true`.
    */
   readonly greeks?: boolean;
+  /**
+   * Include per-level resting order queues (`orders`) on `bookSnapshot` and
+   * `bookDelta` frames (`instruments` / `all` scopes).
+   * Off by default; `"orders"` is omitted on the wire unless `true`.
+   */
+  readonly orders?: boolean;
 }
 
 export interface WsNewOrderParams {
@@ -66,6 +72,7 @@ export interface WsNewOrderParams {
   readonly postOnly?: boolean;
   readonly reduceOnly?: boolean;
   readonly positionSide?: PositionSide;
+  readonly displayQty?: BigIntInput;
 }
 
 export interface WsMassCancelParams {
@@ -365,7 +372,7 @@ export class WsClient {
   /**
    * Subscribe to a market data or account stream.
    * `instruments` is omitted on the wire for non-`instruments` scopes.
-   * `greeks` is omitted on the wire unless `options?.greeks === true`.
+   * `greeks` and `orders` are omitted on the wire unless explicitly `true`.
    */
   public subscribe(
     id: number,
@@ -398,10 +405,18 @@ export class WsClient {
       opts = instrumentsOrOptions as WsSubscribeOptions;
     }
     const greeksField = opts?.greeks === true ? { greeks: true as const } : {};
+    const ordersField = opts?.orders === true ? { orders: true as const } : {};
     if (scope === "instruments") {
-      this.send({ type: "subscribe", id, scope, instruments: instruments ?? [], ...greeksField });
+      this.send({
+        type: "subscribe",
+        id,
+        scope,
+        instruments: instruments ?? [],
+        ...greeksField,
+        ...ordersField,
+      });
     } else {
-      this.send({ type: "subscribe", id, scope, ...greeksField });
+      this.send({ type: "subscribe", id, scope, ...greeksField, ...ordersField });
     }
   }
 
@@ -453,6 +468,7 @@ export class WsClient {
       ...(params.postOnly === true ? { postOnly: true } : {}),
       ...(params.reduceOnly === true ? { reduceOnly: true } : {}),
       ...(params.positionSide !== undefined ? { positionSide: params.positionSide } : {}),
+      ...(params.displayQty !== undefined ? { displayQty: toDecimalInt(params.displayQty) } : {}),
     });
   }
 

@@ -122,6 +122,7 @@ export type ParsedFixMessage =
       readonly positionEffect: string | undefined;
       readonly positionSide: PositionSide | undefined;
       readonly orderQty: string | undefined;
+      readonly maxFloor: string | undefined;
       readonly price: string | undefined;
       readonly lastQty: string | undefined;
       readonly lastPx: string | undefined;
@@ -593,6 +594,7 @@ export function parseFixMessage(msg: FixMessage): ParsedFixMessage {
         positionEffect,
         positionSide: positionSideFromFixEffect(side, positionEffect),
         orderQty: msg.get(38),
+        maxFloor: msg.get(111),
         price: msg.get(44),
         lastQty: msg.get(32),
         lastPx: msg.get(31),
@@ -769,6 +771,8 @@ export interface FixNewOrderParams {
   /** Hedge-mode leg (`long` or `short`); emitted as `PositionEffect (77)` (`O`/`C`), omitted when absent. */
   readonly positionSide?: PositionSide;
   readonly orderQty: BigIntInput;
+  /** Iceberg display quantity (`MaxFloor`, tag `111`); omitted when absent. */
+  readonly maxFloor?: BigIntInput;
   readonly ordType: "1" | "2" | "3" | "4" | "J";
   readonly price?: string;
   readonly stopPx?: string;
@@ -809,6 +813,8 @@ export interface FixReplaceOrderParams {
   /** Hedge-mode leg (`long` or `short`); emitted as `PositionEffect (77)` (`O`/`C`), omitted when absent. */
   readonly positionSide?: PositionSide;
   readonly orderQty: BigIntInput;
+  /** Optional iceberg display quantity restatement (`MaxFloor`, tag `111`); omitted when absent. */
+  readonly maxFloor?: BigIntInput;
   readonly price: string;
   readonly symbol?: string;
   readonly securityId?: number;
@@ -1082,6 +1088,9 @@ export class FixClient {
     if (params.execInst !== undefined) {
       fields.push({ tag: 18, value: params.execInst });
     }
+    if (params.maxFloor !== undefined) {
+      fields.push({ tag: 111, value: toIntStr(params.maxFloor) });
+    }
     if (params.triggerSource !== undefined) {
       fields.push({ tag: 20019, value: params.triggerSource });
     }
@@ -1174,6 +1183,9 @@ export class FixClient {
     );
     if (params.timeInForce !== undefined) {
       fields.push({ tag: 59, value: params.timeInForce });
+    }
+    if (params.maxFloor !== undefined) {
+      fields.push({ tag: 111, value: toIntStr(params.maxFloor) });
     }
     this.sendRaw("G", fields);
   }
