@@ -53,12 +53,25 @@ export const SbeMdTemplate = {
   RunStatus: 22,
   RunEnded: 23,
   DefinitionsEnd: 24,
+  BookOrders: 25,
 } as const;
 
 export interface SbeBookLevel {
   readonly side: number;
   readonly price: bigint;
   readonly qty: bigint;
+}
+
+export interface SbeBookOrder {
+  readonly side: number;
+  readonly price: bigint;
+  readonly orderId: bigint;
+  readonly qty: bigint;
+}
+
+export interface SbeMdSubscribeOptions {
+  /** Request per-level resting order queues (`BookOrders (25)`) after each `BookSnapshot` and `BookDelta`. */
+  readonly orders?: boolean;
 }
 
 export interface SbeRefForward {
@@ -89,6 +102,7 @@ export type SbeMdMessage =
       readonly kind: "subscribe";
       readonly requestId: number;
       readonly scope: number;
+      readonly orders: boolean;
       readonly instruments: readonly number[];
     }
   | {
@@ -251,7 +265,17 @@ export type SbeMdMessage =
       readonly sealed: boolean;
     }
   | { readonly kind: "runEnded"; readonly feedSeq: bigint }
-  | { readonly kind: "definitionsEnd"; readonly requestId: number; readonly defSeq: bigint };
+  | { readonly kind: "definitionsEnd"; readonly requestId: number; readonly defSeq: bigint }
+  | {
+      readonly kind: "bookOrders";
+      readonly feedSeq: bigint;
+      readonly releaseT: bigint;
+      readonly instrument: number;
+      readonly instSeq: bigint;
+      readonly part: number;
+      readonly lastPart: boolean;
+      readonly orders: readonly SbeBookOrder[];
+    };
 
 export function encodeMdLogon(token: string): Uint8Array {
   const tokenBytes = encodeUtf8(token);
@@ -266,8 +290,37 @@ export function encodeMdLogon(token: string): Uint8Array {
   return buf;
 }
 
-function encodeSubOrUnsub(
-  templateId: typeof SbeMdTemplate.Subscribe | typeof SbeMdTemplate.Unsubscribe,
+function encodeSubscribeFrame(
+  requestId: number,
+  scope: SbeScopeValue,
+  instruments: readonly number[],
+  orders: boolean,
+): Uint8Array {
+  const blockLength = 6;
+  const groupBytes = 4 + instruments.length * 4;
+  const buf = new Uint8Array(SBE_HEADER_LENGTH + blockLength + groupBytes);
+  writeSbeHeader(buf, 0, {
+    blockLength,
+    templateId: SbeMdTemplate.Subscribe,
+    schemaId: SBE_APP_SCHEMA_ID,
+    version: SBE_APP_SCHEMA_VERSION,
+  });
+  const view = viewOf(buf);
+  const base = SBE_HEADER_LENGTH;
+  view.setUint32(base, requestId, true);
+  view.setUint8(base + 4, scope);
+  view.setUint8(base + 5, orders ? 1 : 0);
+  let pos = base + blockLength;
+  writeGroupSize(buf, pos, { blockLength: 4, numInGroup: instruments.length }, SbeMdTemplate.Subscribe);
+  pos += 4;
+  for (const inst of instruments) {
+    view.setUint32(pos, inst, true);
+    pos += 4;
+  }
+  return buf;
+}
+
+function encodeUnsubscribeFrame(
   requestId: number,
   scope: SbeScopeValue,
   instruments: readonly number[],
@@ -277,7 +330,7 @@ function encodeSubOrUnsub(
   const buf = new Uint8Array(SBE_HEADER_LENGTH + blockLength + groupBytes);
   writeSbeHeader(buf, 0, {
     blockLength,
-    templateId,
+    templateId: SbeMdTemplate.Unsubscribe,
     schemaId: SBE_APP_SCHEMA_ID,
     version: SBE_APP_SCHEMA_VERSION,
   });
@@ -286,7 +339,7 @@ function encodeSubOrUnsub(
   view.setUint32(base, requestId, true);
   view.setUint8(base + 4, scope);
   let pos = base + blockLength;
-  writeGroupSize(buf, pos, { blockLength: 4, numInGroup: instruments.length }, templateId);
+  writeGroupSize(buf, pos, { blockLength: 4, numInGroup: instruments.length }, SbeMdTemplate.Unsubscribe);
   pos += 4;
   for (const inst of instruments) {
     view.setUint32(pos, inst, true);
@@ -298,9 +351,17 @@ function encodeSubOrUnsub(
 export function encodeMdSubscribe(
   requestId: number,
   scope: SbeScopeValue,
-  instruments: readonly number[] = [],
+  instrumentsOrOptions?: readonly number[] | SbeMdSubscribeOptions,
+  options?: SbeMdSubscribeOptions,
 ): Uint8Array {
-  return encodeSubOrUnsub(SbeMdTemplate.Subscribe, requestId, scope, instruments);
+  let instruments: readonly number[] = [];
+  let opts: SbeMdSubscribeOptions | undefined = options;
+  if (Array.isArray(instrumentsOrOptions)) {
+    instruments = instrumentsOrOptions;
+  } else if (instrumentsOrOptions !== undefined) {
+    opts = instrumentsOrOptions as SbeMdSubscribeOptions;
+  }
+  return encodeSubscribeFrame(requestId, scope, instruments, opts?.orders === true);
 }
 
 export function encodeMdUnsubscribe(
@@ -308,7 +369,7 @@ export function encodeMdUnsubscribe(
   scope: SbeScopeValue,
   instruments: readonly number[] = [],
 ): Uint8Array {
-  return encodeSubOrUnsub(SbeMdTemplate.Unsubscribe, requestId, scope, instruments);
+  return encodeUnsubscribeFrame(requestId, scope, instruments);
 }
 
 function decodeBookLevels(
@@ -339,8 +400,37 @@ function decodeBookLevels(
   return levels;
 }
 
+function decodeBookOrders(
+  buf: Uint8Array,
+  offset: number,
+  templateId: number,
+): readonly SbeBookOrder[] {
+  const group = readGroupSize(buf, offset, templateId);
+  if (group.blockLength < 33) {
+    throw new CodecError(
+      `book orders group blockLength ${group.blockLength} < 33`,
+      templateId,
+      offset,
+    );
+  }
+  let pos = offset + 4;
+  const orders: SbeBookOrder[] = [];
+  const view = viewOf(buf);
+  for (let i = 0; i < group.numInGroup; i++) {
+    ensureBounds(buf, pos, group.blockLength, templateId);
+    orders.push({
+      side: view.getUint8(pos),
+      price: readTicks128(buf, pos + 1, templateId),
+      orderId: view.getBigUint64(pos + 17, true),
+      qty: view.getBigUint64(pos + 25, true),
+    });
+    pos += group.blockLength;
+  }
+  return orders;
+}
+
 /**
- * Decode an SBE-MD message (Schema `22617`, Version `4`, Templates `1`..`24`).
+ * Decode an SBE-MD message (Schema `22617`, Version `6`, backward-compatible with v5/v4, Templates `1`..`25`).
  */
 export function decodeSbeMdMessage(buf: Uint8Array): SbeMdMessage {
   const hdr = readSbeHeader(buf, 0);
@@ -377,7 +467,30 @@ export function decodeSbeMdMessage(buf: Uint8Array): SbeMdMessage {
       ensureBounds(buf, base, 2, hdr.templateId);
       return { kind: "mdLogonReject", reason: view.getUint16(base, true) };
     }
-    case SbeMdTemplate.Subscribe:
+    case SbeMdTemplate.Subscribe: {
+      ensureBounds(buf, base, 5, hdr.templateId);
+      const requestId = view.getUint32(base, true);
+      const scope = view.getUint8(base + 4);
+      const orders = hdr.version >= 6 && hdr.blockLength >= 6 ? view.getUint8(base + 5) !== 0 : false;
+      const group = readGroupSize(buf, tail, hdr.templateId);
+      if (group.blockLength < 4) {
+        throw new CodecError(`instruments group blockLength ${group.blockLength} < 4`, hdr.templateId, tail);
+      }
+      let pos = tail + 4;
+      const instruments: number[] = [];
+      for (let i = 0; i < group.numInGroup; i++) {
+        ensureBounds(buf, pos, group.blockLength, hdr.templateId);
+        instruments.push(view.getUint32(pos, true));
+        pos += group.blockLength;
+      }
+      return {
+        kind: "subscribe",
+        requestId,
+        scope,
+        orders,
+        instruments,
+      };
+    }
     case SbeMdTemplate.Unsubscribe: {
       ensureBounds(buf, base, 5, hdr.templateId);
       const requestId = view.getUint32(base, true);
@@ -394,7 +507,7 @@ export function decodeSbeMdMessage(buf: Uint8Array): SbeMdMessage {
         pos += group.blockLength;
       }
       return {
-        kind: hdr.templateId === SbeMdTemplate.Subscribe ? "subscribe" : "unsubscribe",
+        kind: "unsubscribe",
         requestId,
         scope,
         instruments,
@@ -647,6 +760,20 @@ export function decodeSbeMdMessage(buf: Uint8Array): SbeMdMessage {
         defSeq: view.getBigUint64(base + 4, true),
       };
     }
+    case SbeMdTemplate.BookOrders: {
+      ensureBounds(buf, base, 33, hdr.templateId);
+      const orders = decodeBookOrders(buf, tail, hdr.templateId);
+      return {
+        kind: "bookOrders",
+        feedSeq: view.getBigUint64(base, true),
+        releaseT: view.getBigUint64(base + 8, true),
+        instrument: view.getUint32(base + 16, true),
+        instSeq: view.getBigUint64(base + 20, true),
+        part: view.getUint32(base + 28, true),
+        lastPart: view.getUint8(base + 32) !== 0,
+        orders,
+      };
+    }
     default:
       throw new CodecError(`unknown sbe-md templateId ${hdr.templateId}`, hdr.templateId, 2);
   }
@@ -818,8 +945,13 @@ export class SbeMdClient {
     });
   }
 
-  public subscribe(requestId: number, scope: SbeScopeValue, instruments: readonly number[] = []): void {
-    this.writePayload(encodeMdSubscribe(requestId, scope, instruments));
+  public subscribe(
+    requestId: number,
+    scope: SbeScopeValue,
+    instrumentsOrOptions?: readonly number[] | SbeMdSubscribeOptions,
+    options?: SbeMdSubscribeOptions,
+  ): void {
+    this.writePayload(encodeMdSubscribe(requestId, scope, instrumentsOrOptions, options));
   }
 
   public unsubscribe(

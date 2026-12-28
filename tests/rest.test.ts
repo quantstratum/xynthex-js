@@ -163,8 +163,8 @@ describe("RestClient", () => {
     await expect(client.status()).rejects.toBeInstanceOf(ProtocolError);
   });
 
-  it("maps all 36 unified S1 reason codes", () => {
-    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.80");
+  it("maps all 37 unified S1 reason codes", () => {
+    expect(XYNTHEX_SERVER_VERSION).toBe("1.2.83");
     expect(reasonCodeName(ReasonCode.UnknownInstrument)).toBe("UnknownInstrument");
     expect(reasonCodeName(ReasonCode.InsufficientCollateral)).toBe("InsufficientCollateral");
     expect(reasonCodeName(ReasonCode.ReduceOnly)).toBe("ReduceOnly");
@@ -174,7 +174,9 @@ describe("RestClient", () => {
     expect(reasonCodeName(ReasonCode.UnknownPosition)).toBe("UnknownPosition");
     expect(ReasonCode.PositionSide).toBe(35);
     expect(reasonCodeName(ReasonCode.PositionSide)).toBe("PositionSide");
-    expect(reasonCodeName(36)).toBeUndefined();
+    expect(ReasonCode.InvalidDisplayQty).toBe(36);
+    expect(reasonCodeName(ReasonCode.InvalidDisplayQty)).toBe("InvalidDisplayQty");
+    expect(reasonCodeName(37)).toBeUndefined();
   });
 
   it("supports v1.1.4 REST order entry, trigger, fill, and session endpoints", async () => {
@@ -1190,6 +1192,156 @@ describe("RestClient", () => {
       "GET https://example.test/api/v1/marks",
       "GET https://example.test/api/v1/marks",
       "GET https://example.test/api/v1/marks?includeGreeks=true",
+    ]);
+  });
+
+  it("supports v1.2.83 iceberg displayQty and book orders query (#31)", async () => {
+    const mock = createMockFetch((url, _headers, method) => {
+      if (method === "POST" && url.endsWith("/api/v1/orders")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            outcome: "accepted",
+            orderId: "5001",
+            clOrdId: "13",
+            status: "new",
+            cumQty: "0",
+            leaves: "10",
+            reports: [
+              {
+                type: "orderAccepted",
+                acctSeq: "1",
+                seq: "120",
+                index: 0,
+                t: "1806048000000000000",
+                session: 3,
+                replayed: false,
+                orderId: "5001",
+                clOrdId: "13",
+                instrument: 42,
+                side: "buy",
+                cumQty: "0",
+                cumCash: "0",
+                leaves: "10",
+                status: "new",
+                reqRef: "1",
+                reqSession: 3,
+                limit: "3001",
+                displayQty: "2",
+              },
+            ],
+          }),
+        };
+      }
+      if (method === "GET" && url.endsWith("/api/v1/orders")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            orders: [
+              {
+                orderId: "5001",
+                clOrdId: "13",
+                session: 3,
+                instrument: 42,
+                side: "buy",
+                displayQty: "2",
+                price: "3001",
+                leaves: "6",
+                cumQty: "4",
+                status: "partiallyFilled",
+              },
+            ],
+          }),
+        };
+      }
+      if (method === "GET" && url.includes("/api/v1/book/42")) {
+        const withOrders = url.includes("orders=true");
+        return {
+          status: 200,
+          body: JSON.stringify({
+            book: {
+              type: "bookSnapshot",
+              feedSeq: "100",
+              releaseT: "1806048000000000000",
+              instrument: 42,
+              instSeq: "5",
+              part: 0,
+              lastPart: true,
+              levels: [
+                {
+                  side: "bid",
+                  price: "3001",
+                  qty: "5",
+                  ...(withOrders
+                    ? {
+                        orders: [
+                          { orderId: "5001", qty: "2" },
+                          { orderId: "5002", qty: "3" },
+                        ],
+                      }
+                    : {}),
+                },
+              ],
+            },
+            feedSeq: "100",
+            releaseT: "1806048000000000000",
+          }),
+        };
+      }
+      return { status: 404, body: JSON.stringify({ reason: "NotFound" }) };
+    });
+
+    const client = new RestClient({ baseUrl: "https://example.test", token: "tok", fetch: mock.fetch });
+
+    // Plain order omits displayQty
+    await client.placeOrder({
+      clOrdId: 12n,
+      instrument: 42,
+      side: "buy",
+      qty: 10n,
+      ordType: "limit",
+      price: 3001n,
+      tif: "gtc",
+    });
+    expect(JSON.parse(mock.requests[0]?.body ?? "{}")).not.toHaveProperty("displayQty");
+
+    // Iceberg order sends displayQty as U64 string and decodes displayQty on report
+    const placed = await client.placeOrder({
+      clOrdId: 13n,
+      instrument: 42,
+      side: "buy",
+      qty: 10n,
+      ordType: "limit",
+      price: 3001n,
+      tif: "gtc",
+      displayQty: 2n,
+    });
+    expect(JSON.parse(mock.requests[1]?.body ?? "{}")).toMatchObject({ displayQty: "2" });
+    const firstReport = placed.reports[0];
+    expect(firstReport?.type).toBe("orderAccepted");
+    if (firstReport?.type === "orderAccepted") {
+      expect(firstReport.displayQty).toBe("2");
+    }
+
+    // Open orders include displayQty
+    const open = await client.orders();
+    expect(open.orders[0]?.displayQty).toBe("2");
+
+    // Book queries: default and orders: false omit ?orders; orders: true appends ?orders=true
+    const plainBook = await client.book(42);
+    expect(plainBook.book.levels[0]?.orders).toBeUndefined();
+    const offBook = await client.book(42, { orders: false });
+    expect(offBook.book.levels[0]?.orders).toBeUndefined();
+    const l3Book = await client.book(42, { orders: true });
+    expect(l3Book.book.levels[0]?.orders).toEqual([
+      { orderId: "5001", qty: "2" },
+      { orderId: "5002", qty: "3" },
+    ]);
+
+    expect(mock.requests.slice(3).map((r) => `${r.method} ${r.url}`)).toEqual([
+      "GET https://example.test/api/v1/book/42",
+      "GET https://example.test/api/v1/book/42",
+      "GET https://example.test/api/v1/book/42?orders=true",
     ]);
   });
 });

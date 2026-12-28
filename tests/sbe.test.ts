@@ -242,11 +242,13 @@ describe("SBE-MD schema 22617 v4 templates & SbeMdClient", () => {
     expect(decodeSbeMdMessage(logon)).toEqual({ kind: "mdLogon", token: "my-md-token" });
 
     const sub = encodeMdSubscribe(7, SbeScope.Instruments, [1, 2, 3]);
-    expect(readSbeHeader(sub).blockLength).toBe(5);
+    expect(readSbeHeader(sub).blockLength).toBe(6);
+    expect(readSbeHeader(sub).version).toBe(6);
     expect(decodeSbeMdMessage(sub)).toEqual({
       kind: "subscribe",
       requestId: 7,
       scope: SbeScope.Instruments,
+      orders: false,
       instruments: [1, 2, 3],
     });
 
@@ -384,9 +386,9 @@ describe("SBE-MD schema 22617 v4 templates & SbeMdClient", () => {
   });
 });
 
-describe("SBE-OE schema 22617 v5 templates & SbeOeClient", () => {
+describe("SBE-OE schema 22617 v6 templates & SbeOeClient", () => {
   it("encodes and decodes client order/trigger/mass-cancel templates (100..107) with exact block lengths", () => {
-    expect(SBE_APP_SCHEMA_VERSION).toBe(5);
+    expect(SBE_APP_SCHEMA_VERSION).toBe(6);
     const no = encodeNewOrder({
       clOrdId: 1001n,
       instrument: 1,
@@ -396,8 +398,8 @@ describe("SBE-OE schema 22617 v5 templates & SbeOeClient", () => {
       price: 10000n,
       tif: SbeTif.Gtc,
     });
-    expect(readSbeHeader(no).blockLength).toBe(40);
-    expect(readSbeHeader(no).version).toBe(5);
+    expect(readSbeHeader(no).blockLength).toBe(48);
+    expect(readSbeHeader(no).version).toBe(6);
     expect(decodeSbeOeMessage(no)).toEqual({
       kind: "newOrder",
       clOrdId: 1001n,
@@ -408,6 +410,7 @@ describe("SBE-OE schema 22617 v5 templates & SbeOeClient", () => {
       price: 10000n,
       tif: SbeTif.Gtc,
       execInst: 0,
+      displayQty: 0n,
     });
 
     const noExec = encodeNewOrder({
@@ -430,6 +433,7 @@ describe("SBE-OE schema 22617 v5 templates & SbeOeClient", () => {
       price: 10200n,
       tif: SbeTif.Gtc,
       execInst: 0x03,
+      displayQty: 0n,
     });
 
     // Backwards-compatible v3 NewOrder (blockLength = 39) decodes with execInst = 0
@@ -451,6 +455,7 @@ describe("SBE-OE schema 22617 v5 templates & SbeOeClient", () => {
       price: 10000n,
       tif: SbeTif.Gtc,
       execInst: 0,
+      displayQty: 0n,
     });
 
     const mc = encodeMassCancel({
@@ -463,7 +468,7 @@ describe("SBE-OE schema 22617 v5 templates & SbeOeClient", () => {
       blockLength: 7,
       templateId: SbeOeTemplate.MassCancel,
       schemaId: SBE_APP_SCHEMA_ID,
-      version: 5,
+      version: SBE_APP_SCHEMA_VERSION,
     });
     expect(decodeSbeOeMessage(mc)).toEqual({
       kind: "massCancel",
@@ -1304,5 +1309,183 @@ describe("SBE-OE schema 22617 v5 templates & SbeOeClient", () => {
       kind: "triggerRejected",
       reason: SbeTriggerRejectReason.PositionSide,
     });
+  });
+
+  it("supports schema v6 Subscribe.orders, BookOrders (25), NewOrder.displayQty, OrderAccepted.displayQty, and v5 backward compatibility", () => {
+    const b = SBE_HEADER_LENGTH;
+
+    // 1. Subscribe (4) with orders: true (blockLength 6, orders @5)
+    const subOrders = encodeMdSubscribe(11, SbeScope.Instruments, [42, 43], { orders: true });
+    expect(readSbeHeader(subOrders)).toEqual({
+      blockLength: 6,
+      templateId: SbeMdTemplate.Subscribe,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 6,
+    });
+    expect(viewOf(subOrders).getUint8(b + 5)).toBe(1);
+    expect(decodeSbeMdMessage(subOrders)).toEqual({
+      kind: "subscribe",
+      requestId: 11,
+      scope: SbeScope.Instruments,
+      orders: true,
+      instruments: [42, 43],
+    });
+
+    // Subscribe with All scope + options as 3rd arg
+    const subAllOrders = encodeMdSubscribe(12, SbeScope.All, { orders: true });
+    expect(decodeSbeMdMessage(subAllOrders)).toEqual({
+      kind: "subscribe",
+      requestId: 12,
+      scope: SbeScope.All,
+      orders: true,
+      instruments: [],
+    });
+
+    // Backward-compatible v5 Subscribe (blockLength 5, version 5) decodes with orders = false
+    const subV5 = new Uint8Array(b + 5 + 4 + 4);
+    writeSbeHeader(subV5, 0, {
+      blockLength: 5,
+      templateId: SbeMdTemplate.Subscribe,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(subV5).setUint32(b, 99, true);
+    viewOf(subV5).setUint8(b + 4, SbeScope.Instruments);
+    writeGroupSize(subV5, b + 5, { blockLength: 4, numInGroup: 1 });
+    viewOf(subV5).setUint32(b + 9, 7, true);
+    expect(decodeSbeMdMessage(subV5)).toEqual({
+      kind: "subscribe",
+      requestId: 99,
+      scope: SbeScope.Instruments,
+      orders: false,
+      instruments: [7],
+    });
+
+    // 2. BookOrders (25): blockLength 33 + repeating group orders (blockLength 33)
+    const boBuf = new Uint8Array(b + 33 + 4 + 2 * 33);
+    writeSbeHeader(boBuf, 0, {
+      blockLength: 33,
+      templateId: SbeMdTemplate.BookOrders,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 6,
+    });
+    const boView = viewOf(boBuf);
+    boView.setBigUint64(b, 500n, true); // feedSeq
+    boView.setBigUint64(b + 8, 1806048000000000000n, true); // releaseT
+    boView.setUint32(b + 16, 42, true); // instrument
+    boView.setBigUint64(b + 20, 77n, true); // instSeq
+    boView.setUint32(b + 28, 0, true); // part
+    boView.setUint8(b + 32, 1); // lastPart = true
+    writeGroupSize(boBuf, b + 33, { blockLength: 33, numInGroup: 2 });
+    let pos = b + 37;
+    // Order 1: bid @ 3001, orderId 5001, qty 2
+    boView.setUint8(pos, 0);
+    writeTicks128(boBuf, pos + 1, 3001n);
+    boView.setBigUint64(pos + 17, 5001n, true);
+    boView.setBigUint64(pos + 25, 2n, true);
+    pos += 33;
+    // Order 2: ask @ (1n << 70n) + 9n, orderId 18446744073709551615n, qty 15
+    boView.setUint8(pos, 1);
+    writeTicks128(boBuf, pos + 1, (1n << 70n) + 9n);
+    boView.setBigUint64(pos + 17, 18446744073709551615n, true);
+    boView.setBigUint64(pos + 25, 15n, true);
+
+    expect(decodeSbeMdMessage(boBuf)).toEqual({
+      kind: "bookOrders",
+      feedSeq: 500n,
+      releaseT: 1806048000000000000n,
+      instrument: 42,
+      instSeq: 77n,
+      part: 0,
+      lastPart: true,
+      orders: [
+        { side: 0, price: 3001n, orderId: 5001n, qty: 2n },
+        { side: 1, price: (1n << 70n) + 9n, orderId: 18446744073709551615n, qty: 15n },
+      ],
+    });
+
+    // Reject BookOrders with group blockLength < 33
+    const badBo = new Uint8Array(b + 33 + 4);
+    writeSbeHeader(badBo, 0, {
+      blockLength: 33,
+      templateId: SbeMdTemplate.BookOrders,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 6,
+    });
+    writeGroupSize(badBo, b + 33, { blockLength: 32, numInGroup: 0 });
+    expect(() => decodeSbeMdMessage(badBo)).toThrow(CodecError);
+
+    // 3. NewOrder (101) with displayQty (blockLength 48, offset 40)
+    const icebergNewOrder = encodeNewOrder({
+      clOrdId: 13n,
+      instrument: 42,
+      side: SbeSide.Buy,
+      qty: 10n,
+      ordType: SbeOrdType.Limit,
+      price: 3001n,
+      tif: SbeTif.Gtc,
+      displayQty: 2n,
+    });
+    expect(readSbeHeader(icebergNewOrder).blockLength).toBe(48);
+    expect(readSbeHeader(icebergNewOrder).version).toBe(6);
+    expect(viewOf(icebergNewOrder).getBigUint64(b + 40, true)).toBe(2n);
+    expect(decodeSbeOeMessage(icebergNewOrder)).toMatchObject({
+      kind: "newOrder",
+      clOrdId: 13n,
+      qty: 10n,
+      displayQty: 2n,
+    });
+
+    // Backward-compatible v5 NewOrder (blockLength 40, version 5) decodes with displayQty = 0n
+    const noV5 = new Uint8Array(b + 40);
+    writeSbeHeader(noV5, 0, {
+      blockLength: 40,
+      templateId: SbeOeTemplate.NewOrder,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(noV5).setBigUint64(b, 55n, true);
+    viewOf(noV5).setUint8(b + 39, EXEC_INST_POST_ONLY);
+    expect(decodeSbeOeMessage(noV5)).toMatchObject({
+      kind: "newOrder",
+      clOrdId: 55n,
+      execInst: EXEC_INST_POST_ONLY,
+      displayQty: 0n,
+    });
+
+    // 4. OrderAccepted (111): v6 (blockLength 124, displayQty @116) vs v5 (blockLength 116 -> 0n)
+    const accV6 = new Uint8Array(b + 124);
+    writeSbeHeader(accV6, 0, {
+      blockLength: 124,
+      templateId: SbeOeTemplate.OrderAccepted,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 6,
+    });
+    viewOf(accV6).setBigUint64(b + 33, 5001n, true);
+    viewOf(accV6).setUint8(b + 115, SbePositionSide.Long);
+    viewOf(accV6).setBigUint64(b + 116, 2n, true);
+    expect(decodeSbeOeMessage(accV6)).toMatchObject({
+      kind: "orderAccepted",
+      orderId: 5001n,
+      positionSide: SbePositionSide.Long,
+      displayQty: 2n,
+    });
+
+    const accV5 = new Uint8Array(b + 116);
+    writeSbeHeader(accV5, 0, {
+      blockLength: 116,
+      templateId: SbeOeTemplate.OrderAccepted,
+      schemaId: SBE_APP_SCHEMA_ID,
+      version: 5,
+    });
+    viewOf(accV5).setUint8(b + 115, SbePositionSide.Short);
+    expect(decodeSbeOeMessage(accV5)).toMatchObject({
+      kind: "orderAccepted",
+      positionSide: SbePositionSide.Short,
+      displayQty: 0n,
+    });
+
+    // 5. InvalidDisplayQty reason code (36)
+    expect(ReasonCode.InvalidDisplayQty).toBe(36);
   });
 });

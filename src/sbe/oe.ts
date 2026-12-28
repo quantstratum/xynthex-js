@@ -172,6 +172,7 @@ export type SbeOeMessage =
       readonly price: bigint;
       readonly tif: number;
       readonly execInst: number;
+      readonly displayQty: bigint;
     }
   | {
       readonly kind: "cancelOrder";
@@ -226,6 +227,7 @@ export type SbeOeMessage =
       readonly reqSession: number;
       readonly limit: bigint;
       readonly positionSide: number;
+      readonly displayQty: bigint;
     })
   | (SbeOrderHeader & {
       readonly kind: "orderRejected";
@@ -407,10 +409,20 @@ export interface SbeNewOrderParams {
   readonly execInst?: number;
   /** Optional hedge-mode leg (`long` sets bit 2 / `0x04`, `short` sets bit 3 / `0x08` in `execInst`). */
   readonly positionSide?: PositionSide;
+  /** Optional iceberg display quantity (`0n` or omitted for a plain order that shows whole). */
+  readonly displayQty?: bigint;
 }
 
 export function encodeNewOrder(params: SbeNewOrderParams): Uint8Array {
-  const buf = allocOe(40, SbeOeTemplate.NewOrder);
+  const displayQty = params.displayQty ?? 0n;
+  if (displayQty < 0n) {
+    throw new CodecError(
+      `NewOrder displayQty must be >= 0, got ${displayQty.toString(10)}`,
+      SbeOeTemplate.NewOrder,
+      40,
+    );
+  }
+  const buf = allocOe(48, SbeOeTemplate.NewOrder);
   const view = viewOf(buf);
   const base = SBE_HEADER_LENGTH;
   let execInst = params.execInst ?? 0;
@@ -427,6 +439,7 @@ export function encodeNewOrder(params: SbeNewOrderParams): Uint8Array {
   writeTicks128(buf, base + 22, params.price, SbeOeTemplate.NewOrder);
   view.setUint8(base + 38, params.tif);
   view.setUint8(base + 39, execInst);
+  view.setBigUint64(base + 40, displayQty, true);
   return buf;
 }
 
@@ -568,8 +581,12 @@ function hasV5Field(hdr: SbeHeader, endOffset: number): boolean {
   return hdr.version >= 5 && hdr.blockLength >= endOffset;
 }
 
+function hasV6Field(hdr: SbeHeader, endOffset: number): boolean {
+  return hdr.version >= 6 && hdr.blockLength >= endOffset;
+}
+
 /**
- * Decode an SBE-OE application message (Schema `22617`, Version `5`, backward-compatible with v4, Templates `100`..`130`).
+ * Decode an SBE-OE application message (Schema `22617`, Version `6`, backward-compatible with v5/v4, Templates `100`..`130`).
  */
 export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
   const hdr = readSbeHeader(buf, 0);
@@ -599,6 +616,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
     case SbeOeTemplate.NewOrder: {
       ensureBounds(buf, base, 39, hdr.templateId);
       const execInst = hdr.blockLength >= 40 ? view.getUint8(base + 39) : 0;
+      const displayQty = hasV6Field(hdr, 48) ? view.getBigUint64(base + 40, true) : 0n;
       return {
         kind: "newOrder",
         clOrdId: view.getBigUint64(base, true),
@@ -609,6 +627,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         price: readTicks128(buf, base + 22, hdr.templateId),
         tif: view.getUint8(base + 38),
         execInst,
+        displayQty,
       };
     }
     case SbeOeTemplate.CancelOrder: {
@@ -689,6 +708,7 @@ export function decodeSbeOeMessage(buf: Uint8Array): SbeOeMessage {
         reqSession: view.getUint32(base + 95, true),
         limit: readTicks128(buf, base + 99, hdr.templateId),
         positionSide: hasV5Field(hdr, 116) ? view.getUint8(base + 115) : 0,
+        displayQty: hasV6Field(hdr, 124) ? view.getBigUint64(base + 116, true) : 0n,
       };
     }
     case SbeOeTemplate.OrderRejected: {

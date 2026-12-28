@@ -1635,4 +1635,185 @@ describe("WsClient with Node native WebSocket (#19)", () => {
 
     await client.close();
   });
+
+  it("supports v1.2.83 iceberg golden vectors and subscribe orders flag (#31)", async () => {
+    const client = new WsClient({
+      url: "wss://example.test/ws",
+      token: "tok",
+      WebSocketImpl: MockWebSocket as unknown as typeof globalThis.WebSocket,
+    });
+
+    const connectPromise = client.connect();
+    const sock = MockWebSocket.lastInstance;
+    expect(sock).toBeDefined();
+    if (sock === undefined) {
+      return;
+    }
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      type: "welcome",
+      protocol: 1,
+      feed: 1,
+      heartbeatMs: 5000,
+      account: 7,
+      runId: "run-1",
+      cashDecimals: 6,
+      xyzQuantum: "0.001",
+    });
+    await connectPromise;
+    sock.sent.length = 0;
+
+    // 1. Golden vector: new_order_iceberg (frontend/test/vectors/ws-orders.json)
+    client.newOrder({
+      reqId: 13n,
+      clOrdId: 13n,
+      instrument: 42,
+      side: "buy",
+      qty: 10n,
+      ordType: "limit",
+      price: 3001n,
+      tif: "gtc",
+      displayQty: 2n,
+    });
+    expect(JSON.parse(sock.sent[0] ?? "{}")).toEqual({
+      type: "newOrder",
+      reqId: "13",
+      clOrdId: "13",
+      instrument: 42,
+      side: "buy",
+      qty: "10",
+      ordType: "limit",
+      price: "3001",
+      tif: "gtc",
+      displayQty: "2",
+    });
+
+    // Plain newOrder omits displayQty
+    client.newOrder({
+      reqId: 14n,
+      clOrdId: 14n,
+      instrument: 42,
+      side: "buy",
+      qty: 10n,
+      ordType: "limit",
+      price: 3001n,
+      tif: "gtc",
+    });
+    expect(JSON.parse(sock.sent[1] ?? "{}")).not.toHaveProperty("displayQty");
+
+    // 2. Subscribe orders flag: omitted unless orders === true
+    client.subscribe(1, "instruments", [42]);
+    client.subscribe(2, "instruments", [42], { orders: false });
+    client.subscribe(3, "instruments", [42], { orders: true });
+    client.subscribe(4, "all", { orders: true, greeks: true });
+    expect(JSON.parse(sock.sent[2] ?? "{}")).toEqual({
+      type: "subscribe",
+      id: 1,
+      scope: "instruments",
+      instruments: [42],
+    });
+    expect(JSON.parse(sock.sent[3] ?? "{}")).toEqual({
+      type: "subscribe",
+      id: 2,
+      scope: "instruments",
+      instruments: [42],
+    });
+    expect(JSON.parse(sock.sent[4] ?? "{}")).toEqual({
+      type: "subscribe",
+      id: 3,
+      scope: "instruments",
+      instruments: [42],
+      orders: true,
+    });
+    expect(JSON.parse(sock.sent[5] ?? "{}")).toEqual({
+      type: "subscribe",
+      id: 4,
+      scope: "all",
+      greeks: true,
+      orders: true,
+    });
+
+    // 3. Golden vector: open_order_iceberg
+    const openOrderIceberg = decodeWsFrame(
+      JSON.stringify({
+        type: "openOrder",
+        seq: "121",
+        t: "1806048000000000000",
+        orderId: "5001",
+        clOrdId: "12",
+        session: 2,
+        instrument: 42,
+        side: "buy",
+        displayQty: "2",
+        price: "3001",
+        leaves: "6",
+        cumQty: "4",
+        status: "partiallyFilled",
+      }),
+    );
+    expect(openOrderIceberg.type).toBe("openOrder");
+    if (openOrderIceberg.type === "openOrder") {
+      expect(openOrderIceberg.displayQty).toBe("2");
+      expect(openOrderIceberg.orderId).toBe("5001");
+    }
+
+    // 4. orderAccepted with displayQty and bookDelta with LevelOrder[]
+    const accepted = decodeWsFrame(
+      JSON.stringify({
+        type: "orderAccepted",
+        acctSeq: "10",
+        seq: "121",
+        index: 0,
+        t: "1806048000000000000",
+        session: 2,
+        replayed: false,
+        orderId: "5001",
+        clOrdId: "13",
+        instrument: 42,
+        side: "buy",
+        cumQty: "0",
+        cumCash: "0",
+        leaves: "10",
+        status: "new",
+        reqRef: "13",
+        reqSession: 2,
+        limit: "3001",
+        displayQty: "2",
+      }),
+    );
+    expect(accepted.type).toBe("orderAccepted");
+    if (accepted.type === "orderAccepted") {
+      expect(accepted.displayQty).toBe("2");
+    }
+
+    const delta = decodeWsFrame(
+      JSON.stringify({
+        type: "bookDelta",
+        feedSeq: "101",
+        releaseT: "1806048000000000000",
+        instrument: 42,
+        instSeq: "8",
+        levels: [
+          {
+            side: "bid",
+            price: "3001",
+            qty: "5",
+            orders: [
+              { orderId: "5001", qty: "2" },
+              { orderId: "5002", qty: "3" },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(delta.type).toBe("bookDelta");
+    if (delta.type === "bookDelta") {
+      expect(delta.levels[0]?.orders).toEqual([
+        { orderId: "5001", qty: "2" },
+        { orderId: "5002", qty: "3" },
+      ]);
+    }
+
+    await client.close();
+  });
 });

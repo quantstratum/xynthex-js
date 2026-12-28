@@ -6,6 +6,7 @@ import type {
   AuthConfig,
   BigIntInput,
   BookAnswer,
+  BookQuery,
   CandlesAnswer,
   CandlesQuery,
   EquityAnswer,
@@ -126,6 +127,9 @@ function serializeNewOrderBody(body: NewOrderBody): Record<string, unknown> {
   }
   if (body.positionSide !== undefined) {
     wire["positionSide"] = body.positionSide;
+  }
+  if (body.displayQty !== undefined) {
+    wire["displayQty"] = toQueryString(body.displayQty);
   }
   return wire;
 }
@@ -273,9 +277,18 @@ export class RestClient {
 
   /**
    * Order book snapshot for an instrument (`GET /api/v1/book/{id}`).
+   * Appends `?orders=true` only when `options?.orders === true`.
    */
-  public async book(id: number): Promise<BookAnswer> {
-    return this.getJson<BookAnswer>(`/api/v1/book/${encodeURIComponent(String(id))}`, true);
+  public async book(id: number, options?: BookQuery): Promise<BookAnswer> {
+    const params = new URLSearchParams();
+    if (options?.orders === true) {
+      params.set("orders", "true");
+    }
+    return this.getJson<BookAnswer>(
+      `/api/v1/book/${encodeURIComponent(String(id))}`,
+      true,
+      params,
+    );
   }
 
   /**
