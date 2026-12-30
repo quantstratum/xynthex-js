@@ -58,7 +58,7 @@ The target Xynthex server version is pinned in [`XYNTHEX_VERSION`](./XYNTHEX_VER
 - **Strict TypeScript ESM + Declarations**:
   - Compiled with `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, and strict type-checked ESLint rules, shipping clean ESM modules and `.d.ts` declarations (`@quantstratum/xynthex` and `@quantstratum/xynthex/sbe`).
 - **Unified S1 Reason Codes (`0..36`) & Typed Error Hierarchy**:
-  - Exports the canonical `ReasonCode` map (`0..36`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `UnknownPosition`, `PositionSide`, and `InvalidDisplayQty`), `reasonCodeName()` lookup, `positionModeRejectReason()` helper for 409 conflicts, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`/`text`/`subCode`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError`).
+  - Exports the canonical `ReasonCode` map (`0..36`, including `PostOnlyWouldCross`, `ReduceOnlyWouldIncrease`, `UnknownPosition`, `PositionSide`, and `InvalidDisplayQty`), `reasonCodeName()` lookup, `positionModeRejectReason()` helper for 409 conflicts, and structured `XynthexError` subclasses (`ApiError` with optional `param`/`detail`/`text`/`subCode`/`retryAfter`, `AuthError` with `status` and `retryAfter`, `ProtocolError`, `SessionError`, `SlowConsumerError`, `HeartbeatTimeoutError`, `CodecError`).
 
 ## Architecture
 
@@ -132,7 +132,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.11.0
+npm install github:quantstratum/xynthex-js#v0.11.1
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
@@ -304,6 +304,8 @@ export XYNTHEX_TOKEN="xyn_..."
 ```
 
 ### 1. REST API
+
+When a REST endpoint returns HTTP `429` with a whole-second `Retry-After` header, `RestClient` parses the delay in seconds onto `ApiError.retryAfter` (and leaves `retryAfter` as `undefined` when the header is absent, not a non-negative whole number, or on non-429 status codes).
 
 ```ts
 import { RestClient } from "@quantstratum/xynthex";

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   ApiError,
@@ -1343,5 +1345,144 @@ describe("RestClient", () => {
       "GET https://example.test/api/v1/book/42",
       "GET https://example.test/api/v1/book/42?orders=true",
     ]);
+  });
+
+  it("exposes ApiError.retryAfter for whole-second Retry-After headers on HTTP 429 responses (#33)", async () => {
+    let nextResponse: {
+      status: number;
+      body: string;
+      headers?: Record<string, string>;
+    } = { status: 200, body: "{}" };
+
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      req.resume();
+      req.on("end", () => {
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          ...nextResponse.headers,
+        };
+        res.writeHead(nextResponse.status, headers);
+        res.end(nextResponse.body);
+      });
+    });
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        resolve();
+      });
+    });
+
+    try {
+      const addr = server.address() as AddressInfo;
+      const client = new RestClient({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        token: "tok.retry",
+      });
+
+      // 429 with Retry-After: 7 on a read request
+      nextResponse = {
+        status: 429,
+        body: JSON.stringify({ reason: "RateLimited" }),
+        headers: { "Retry-After": "7" },
+      };
+      await expect(client.orders()).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof ApiError &&
+          e.status === 429 &&
+          e.reason === "RateLimited" &&
+          e.retryAfter === 7,
+      );
+
+      // 429 with Retry-After: 7 on an order write request (placeOrder)
+      nextResponse = {
+        status: 429,
+        body: JSON.stringify({ reason: "RateLimited" }),
+        headers: { "Retry-After": "7" },
+      };
+      await expect(
+        client.placeOrder({
+          clOrdId: 3001n,
+          instrument: 1,
+          side: "buy",
+          qty: 1n,
+          ordType: "limit",
+          price: 10000n,
+          tif: "gtc",
+        }),
+      ).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof ApiError &&
+          e.status === 429 &&
+          e.path === "/api/v1/orders" &&
+          e.reason === "RateLimited" &&
+          e.retryAfter === 7,
+      );
+
+      // 429 with Retry-After: 0 and non-JSON body
+      nextResponse = {
+        status: 429,
+        body: "Too Many Requests",
+        headers: { "Content-Type": "text/plain", "Retry-After": " 0 " },
+      };
+      await expect(client.status()).rejects.toSatisfy(
+        (e: unknown) => e instanceof ApiError && e.status === 429 && e.retryAfter === 0,
+      );
+
+      // 429 without Retry-After
+      nextResponse = {
+        status: 429,
+        body: JSON.stringify({ reason: "RateLimited" }),
+      };
+      await expect(client.orders()).rejects.toSatisfy(
+        (e: unknown) => e instanceof ApiError && e.status === 429 && e.retryAfter === undefined,
+      );
+
+      // 429 with non-integer Retry-After values (HTTP-date, float, negative, non-numeric)
+      for (const badHeader of [
+        "Wed, 21 Oct 2026 07:28:00 GMT",
+        "1.5",
+        "-3",
+        "soon",
+        "",
+      ]) {
+        nextResponse = {
+          status: 429,
+          body: JSON.stringify({ reason: "RateLimited" }),
+          headers: { "Retry-After": badHeader },
+        };
+        await expect(client.orders()).rejects.toSatisfy(
+          (e: unknown) => e instanceof ApiError && e.status === 429 && e.retryAfter === undefined,
+        );
+      }
+
+      // Non-429 error statuses ignore Retry-After
+      nextResponse = {
+        status: 503,
+        body: JSON.stringify({ reason: "IngressFull:hub" }),
+        headers: { "Retry-After": "7" },
+      };
+      await expect(client.orders()).rejects.toSatisfy(
+        (e: unknown) => e instanceof ApiError && e.status === 503 && e.retryAfter === undefined,
+      );
+
+      nextResponse = {
+        status: 400,
+        body: JSON.stringify({ reason: "InvalidParameter" }),
+        headers: { "Retry-After": "7" },
+      };
+      await expect(client.orders()).rejects.toSatisfy(
+        (e: unknown) => e instanceof ApiError && e.status === 400 && e.retryAfter === undefined,
+      );
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => {
+          if (err !== undefined) {
+            reject(err);
+          } else {
+            resolve();
+          }
+        });
+      });
+    }
   });
 });

@@ -23,6 +23,7 @@ export interface ApiErrorOptions extends ErrorOptions {
   readonly detail?: string | undefined;
   readonly text?: string | undefined;
   readonly subCode?: number | undefined;
+  readonly retryAfter?: number | undefined;
 }
 
 /**
@@ -37,6 +38,7 @@ export class ApiError extends XynthexError {
   public readonly detail: string | undefined;
   public readonly text: string | undefined;
   public readonly subCode: number | undefined;
+  public readonly retryAfter: number | undefined;
 
   public constructor(
     message: string,
@@ -54,6 +56,7 @@ export class ApiError extends XynthexError {
     this.detail = options?.detail;
     this.text = options?.text;
     this.subCode = options?.subCode;
+    this.retryAfter = options?.retryAfter;
   }
 }
 
