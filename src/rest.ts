@@ -100,6 +100,19 @@ function extractFirstReport(body: unknown): unknown {
   return undefined;
 }
 
+function parseRetryAfterSeconds(headers: Headers): number | undefined {
+  const raw = headers.get("retry-after");
+  if (raw === null) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return undefined;
+  }
+  const seconds = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(seconds) ? seconds : undefined;
+}
+
 function serializeNewOrderBody(body: NewOrderBody): Record<string, unknown> {
   const wire: Record<string, unknown> = {
     clOrdId: toQueryString(body.clOrdId),
@@ -656,6 +669,7 @@ export class RestClient {
       });
     }
 
+    const retryAfter = response.status === 429 ? parseRetryAfterSeconds(response.headers) : undefined;
     const text = await response.text();
     let parsed: unknown = undefined;
     if (text.length > 0) {
@@ -668,7 +682,7 @@ export class RestClient {
             response.status,
             fullPath,
             undefined,
-            { cause: err },
+            { cause: err, retryAfter },
           );
         }
         throw new ProtocolError(`invalid json response from ${fullPath}`, "rest", { cause: err });
@@ -701,7 +715,7 @@ export class RestClient {
         response.status,
         fullPath,
         reason,
-        { param, detail, text: reportText, subCode },
+        { param, detail, text: reportText, subCode, retryAfter },
       );
     }
 
