@@ -1485,4 +1485,120 @@ describe("RestClient", () => {
       });
     }
   });
+
+  it("preserves JSON error field and non-JSON body text on ApiError when reason is absent (#35)", async () => {
+    let nextResponse: {
+      status: number;
+      body: string;
+      headers?: Record<string, string>;
+    } = { status: 200, body: "{}" };
+
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      req.resume();
+      req.on("end", () => {
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          ...nextResponse.headers,
+        };
+        res.writeHead(nextResponse.status, headers);
+        res.end(nextResponse.body);
+      });
+    });
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        resolve();
+      });
+    });
+
+    try {
+      const addr = server.address() as AddressInfo;
+      const client = new RestClient({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        token: "tok.errbody",
+      });
+
+      // 502 with JSON {"error":"gateway unavailable"} (no reason)
+      nextResponse = {
+        status: 502,
+        body: JSON.stringify({ error: "gateway unavailable" }),
+      };
+      await expect(client.book(6)).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof ApiError &&
+          e.status === 502 &&
+          e.path === "/api/v1/book/6" &&
+          e.reason === undefined &&
+          e.text === "gateway unavailable" &&
+          e.message === "rest status 502 for /api/v1/book/6: gateway unavailable",
+      );
+
+      // 502 with plain-text body (non-JSON)
+      nextResponse = {
+        status: 502,
+        body: "  upstream down\n",
+        headers: { "Content-Type": "text/plain" },
+      };
+      await expect(client.book(6)).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof ApiError &&
+          e.status === 502 &&
+          e.path === "/api/v1/book/6" &&
+          e.reason === undefined &&
+          e.text === "upstream down" &&
+          e.message === "rest status 502 for /api/v1/book/6: upstream down",
+      );
+
+      // 502 with oversized HTML/plain-text body is truncated to 512 chars + "..."
+      const longBody = `<html>${"x".repeat(600)}</html>`;
+      nextResponse = {
+        status: 502,
+        body: longBody,
+        headers: { "Content-Type": "text/html" },
+      };
+      await expect(client.book(6)).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof ApiError &&
+          e.status === 502 &&
+          e.reason === undefined &&
+          e.text === `${longBody.slice(0, 512)}...` &&
+          e.message === `rest status 502 for /api/v1/book/6: ${longBody.slice(0, 512)}...`,
+      );
+
+      // 422 with reason keeps exact existing behavior unchanged
+      nextResponse = {
+        status: 422,
+        body: JSON.stringify({ reason: "UnknownInstrument" }),
+      };
+      await expect(
+        client.placeOrder({
+          clOrdId: 4001n,
+          instrument: 999,
+          side: "buy",
+          qty: 1n,
+          ordType: "limit",
+          price: 10000n,
+          tif: "gtc",
+        }),
+      ).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof ApiError &&
+          e.status === 422 &&
+          e.path === "/api/v1/orders" &&
+          e.reason === "UnknownInstrument" &&
+          e.text === undefined &&
+          e.message === "rest status 422 for /api/v1/orders: UnknownInstrument",
+      );
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => {
+          if (err !== undefined) {
+            reject(err);
+          } else {
+            resolve();
+          }
+        });
+      });
+    }
+  });
 });

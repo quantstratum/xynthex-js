@@ -45,6 +45,19 @@ import type {
 
 export const DEFAULT_REST_BASE_URL = "https://xynthex.quantstratum.com";
 
+const MAX_ERROR_BODY_CHARS = 512;
+
+function truncateErrorBody(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  if (trimmed.length <= MAX_ERROR_BODY_CHARS) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, MAX_ERROR_BODY_CHARS)}...`;
+}
+
 export interface RestClientOptions {
   /** Base origin without trailing `/api/v1` (default: `https://xynthex.quantstratum.com`). */
   readonly baseUrl?: string;
@@ -677,12 +690,14 @@ export class RestClient {
         parsed = JSON.parse(text) as unknown;
       } catch (err: unknown) {
         if (!response.ok) {
+          const bodyText = truncateErrorBody(text);
+          const suffix = bodyText !== undefined ? `: ${bodyText}` : "";
           throw new ApiError(
-            `rest request failed with status ${response.status} for ${fullPath}`,
+            `rest status ${response.status} for ${fullPath}${suffix}`,
             response.status,
             fullPath,
             undefined,
-            { cause: err, retryAfter },
+            { text: bodyText, cause: err, retryAfter },
           );
         }
         throw new ProtocolError(`invalid json response from ${fullPath}`, "rest", { cause: err });
@@ -696,9 +711,16 @@ export class RestClient {
       const firstReport = extractFirstReport(parsed);
       const reportText = extractStringField(firstReport, "text");
       const subCode = extractNumberField(firstReport, "subCode");
+      const errorField =
+        reason === undefined
+          ? truncateErrorBody(extractStringField(parsed, "error") ?? "")
+          : undefined;
+      const apiText = reportText ?? errorField;
       const suffixParts: string[] = [];
       if (reason !== undefined) {
         suffixParts.push(reason);
+      } else if (errorField !== undefined) {
+        suffixParts.push(errorField);
       }
       if (reportText !== undefined && reportText.length > 0) {
         suffixParts.push(`(${reportText})`);
@@ -715,7 +737,7 @@ export class RestClient {
         response.status,
         fullPath,
         reason,
-        { param, detail, text: reportText, subCode, retryAfter },
+        { param, detail, text: apiText, subCode, retryAfter },
       );
     }
 
