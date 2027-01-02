@@ -132,7 +132,7 @@ pnpm add @quantstratum/xynthex
 
 # GitHub (builds dist/ automatically via the prepare script)
 npm install github:quantstratum/xynthex-js
-npm install github:quantstratum/xynthex-js#v0.11.2
+npm install github:quantstratum/xynthex-js#v0.11.3
 ```
 
 You can also import SBE codecs and clients directly from the dedicated subpath export:
