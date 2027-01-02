@@ -129,6 +129,10 @@ export type ParsedFixMessage =
       readonly cumQty: string | undefined;
       readonly leavesQty: string | undefined;
       readonly ocoGroup: string | undefined;
+      readonly adlLots: number | undefined;
+      readonly adlPosition: number | undefined;
+      readonly adlCash: string | undefined;
+      readonly adlAtMark: boolean | undefined;
       readonly text: string | undefined;
     }
   | {
@@ -188,11 +192,17 @@ export type ParsedFixMessage =
       readonly kind: "accountReportStatus";
       readonly raw: FixMessage;
       readonly reqId: string | undefined;
+      readonly status: number | undefined;
+      readonly accountSeq: number | undefined;
+      readonly latestAccountSeq: number | undefined;
       readonly text: string | undefined;
     }
   | {
       readonly kind: "liquidationReport";
       readonly raw: FixMessage;
+      readonly accountSeq: number | undefined;
+      readonly status: number | undefined;
+      readonly outcome: string | undefined;
       readonly text: string | undefined;
     }
   | {
@@ -601,6 +611,10 @@ export function parseFixMessage(msg: FixMessage): ParsedFixMessage {
         cumQty: msg.get(14),
         leavesQty: msg.get(151),
         ocoGroup: msg.get(20021),
+        adlLots: parseOptionalInt(msg.get(20010)),
+        adlPosition: parseOptionalInt(msg.get(20011)),
+        adlCash: msg.get(20012),
+        adlAtMark: parseOptionalFixBool(msg.get(20013)),
         text: msg.get(58),
       };
     }
@@ -667,12 +681,18 @@ export function parseFixMessage(msg: FixMessage): ParsedFixMessage {
         kind: "accountReportStatus",
         raw: msg,
         reqId: msg.get(20003),
+        status: parseOptionalInt(msg.get(20005)),
+        accountSeq: parseOptionalInt(msg.get(20002)),
+        latestAccountSeq: parseOptionalInt(msg.get(20007)),
         text: msg.get(58),
       };
     case "U3":
       return {
         kind: "liquidationReport",
         raw: msg,
+        accountSeq: parseOptionalInt(msg.get(20002)),
+        status: parseOptionalInt(msg.get(20008)),
+        outcome: msg.get(20009),
         text: msg.get(58),
       };
     default:

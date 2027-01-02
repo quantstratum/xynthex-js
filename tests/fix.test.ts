@@ -14,6 +14,7 @@ import {
   parseFixMessage,
   positionSideFromFixEffect,
   positionSideToFixEffect,
+  type ParsedFixMessage,
 } from "../src/index.js";
 
 describe("FIX 4.4 codec and FixClient", () => {
@@ -951,5 +952,249 @@ describe("FIX 4.4 codec and FixClient", () => {
     }
 
     client.close();
+  });
+
+  it("parses LiquidationReport (U3) status, outcome, and accountSeq (#37)", () => {
+    const parseU3 = (
+      fields: readonly { tag: number; value: string }[],
+      seq: number,
+    ): ParsedFixMessage =>
+      parseFixMessage(
+        decodeFixMessage(
+          encodeFixMessage(
+            {
+              msgType: "U3",
+              msgSeqNum: seq,
+              senderCompId: "XYNTHEX",
+              targetCompId: "ACC42",
+              sendingTime: "20270102-07:00:00.000",
+            },
+            fields,
+          ),
+        ),
+      );
+
+    // Status 0 without outcome (pass started)
+    const started = parseU3(
+      [
+        { tag: 1, value: "42" },
+        { tag: 20002, value: "11" },
+        { tag: 20006, value: "0" },
+        { tag: 20008, value: "0" },
+        { tag: 60, value: "20270102-07:00:00.000" },
+      ],
+      1,
+    );
+    expect(started.kind).toBe("liquidationReport");
+    if (started.kind === "liquidationReport") {
+      expect(started.accountSeq).toBe(11);
+      expect(started.status).toBe(0);
+      expect(started.outcome).toBeUndefined();
+      expect(started.raw.get(20008)).toBe("0");
+    }
+
+    // Status 0 with outcome "Open" (pass going on)
+    const ongoing = parseU3(
+      [
+        { tag: 1, value: "42" },
+        { tag: 20002, value: "12" },
+        { tag: 20006, value: "0" },
+        { tag: 20008, value: "0" },
+        { tag: 20009, value: "Open" },
+        { tag: 60, value: "20270102-07:00:01.000" },
+      ],
+      2,
+    );
+    expect(ongoing.kind).toBe("liquidationReport");
+    if (ongoing.kind === "liquidationReport") {
+      expect(ongoing.accountSeq).toBe(12);
+      expect(ongoing.status).toBe(0);
+      expect(ongoing.outcome).toBe("Open");
+      expect(ongoing.raw.get(20009)).toBe("Open");
+    }
+
+    // Status 1 with outcome "Uncovered" (ended)
+    const ended = parseU3(
+      [
+        { tag: 1, value: "42" },
+        { tag: 20002, value: "13" },
+        { tag: 20006, value: "0" },
+        { tag: 20008, value: "1" },
+        { tag: 20009, value: "Uncovered" },
+        { tag: 60, value: "20270102-07:00:02.000" },
+      ],
+      3,
+    );
+    expect(ended.kind).toBe("liquidationReport");
+    if (ended.kind === "liquidationReport") {
+      expect(ended.accountSeq).toBe(13);
+      expect(ended.status).toBe(1);
+      expect(ended.outcome).toBe("Uncovered");
+      expect(ended.raw.get(20008)).toBe("1");
+      expect(ended.raw.get(20009)).toBe("Uncovered");
+    }
+  });
+
+  it("parses AccountReportStatus (U2) gap and end markers (#37)", () => {
+    const parseU2 = (
+      fields: readonly { tag: number; value: string }[],
+      seq: number,
+    ): ParsedFixMessage =>
+      parseFixMessage(
+        decodeFixMessage(
+          encodeFixMessage(
+            {
+              msgType: "U2",
+              msgSeqNum: seq,
+              senderCompId: "XYNTHEX",
+              targetCompId: "ACC42",
+              sendingTime: "20270102-07:00:00.000",
+            },
+            fields,
+          ),
+        ),
+      );
+
+    // Gap marker (status 0)
+    const gap = parseU2(
+      [
+        { tag: 20003, value: "rep-1" },
+        { tag: 20005, value: "0" },
+        { tag: 20002, value: "5" },
+      ],
+      1,
+    );
+    expect(gap.kind).toBe("accountReportStatus");
+    if (gap.kind === "accountReportStatus") {
+      expect(gap.reqId).toBe("rep-1");
+      expect(gap.status).toBe(0);
+      expect(gap.accountSeq).toBe(5);
+      expect(gap.latestAccountSeq).toBeUndefined();
+      expect(gap.raw.get(20005)).toBe("0");
+    }
+
+    // End marker (status 1)
+    const end = parseU2(
+      [
+        { tag: 20003, value: "rep-1" },
+        { tag: 20005, value: "1" },
+        { tag: 20002, value: "9" },
+        { tag: 20007, value: "9" },
+      ],
+      2,
+    );
+    expect(end.kind).toBe("accountReportStatus");
+    if (end.kind === "accountReportStatus") {
+      expect(end.reqId).toBe("rep-1");
+      expect(end.status).toBe(1);
+      expect(end.accountSeq).toBe(9);
+      expect(end.latestAccountSeq).toBe(9);
+      expect(end.raw.get(20007)).toBe("9");
+    }
+  });
+
+  it("parses ExecutionReport (8) ADL fields and leaves them undefined on ordinary reports (#37)", () => {
+    const parseEr = (
+      fields: readonly { tag: number; value: string }[],
+      seq: number,
+    ): ParsedFixMessage =>
+      parseFixMessage(
+        decodeFixMessage(
+          encodeFixMessage(
+            {
+              msgType: "8",
+              msgSeqNum: seq,
+              senderCompId: "XYNTHEX",
+              targetCompId: "ACC42",
+              sendingTime: "20270102-07:00:00.000",
+            },
+            fields,
+          ),
+        ),
+      );
+
+    // ADL execution report at mark (Y), negative remaining position and negative cash quanta
+    const adlAtMark = parseEr(
+      [
+        { tag: 37, value: "NONE" },
+        { tag: 17, value: "adl-1" },
+        { tag: 150, value: "F" },
+        { tag: 39, value: "2" },
+        { tag: 55, value: "XYZ-PERP" },
+        { tag: 54, value: "2" },
+        { tag: 32, value: "4" },
+        { tag: 14, value: "0" },
+        { tag: 151, value: "0" },
+        { tag: 20010, value: "4" },
+        { tag: 20011, value: "-6" },
+        { tag: 20012, value: "-1250000" },
+        { tag: 20013, value: "Y" },
+        { tag: 58, value: "AutoDeleverage" },
+      ],
+      1,
+    );
+    expect(adlAtMark.kind).toBe("executionReport");
+    if (adlAtMark.kind === "executionReport") {
+      expect(adlAtMark.adlLots).toBe(4);
+      expect(adlAtMark.adlPosition).toBe(-6);
+      expect(adlAtMark.adlCash).toBe("-1250000");
+      expect(adlAtMark.adlAtMark).toBe(true);
+      expect(adlAtMark.text).toBe("AutoDeleverage");
+      expect(adlAtMark.raw.get(20010)).toBe("4");
+      expect(adlAtMark.raw.get(20013)).toBe("Y");
+    }
+
+    // ADL execution report not at mark (N), zero remaining position and positive cash quanta
+    const adlNotAtMark = parseEr(
+      [
+        { tag: 37, value: "NONE" },
+        { tag: 17, value: "adl-2" },
+        { tag: 150, value: "F" },
+        { tag: 39, value: "2" },
+        { tag: 55, value: "XYZ-PERP" },
+        { tag: 54, value: "1" },
+        { tag: 32, value: "3" },
+        { tag: 14, value: "0" },
+        { tag: 151, value: "0" },
+        { tag: 20010, value: "3" },
+        { tag: 20011, value: "0" },
+        { tag: 20012, value: "900000" },
+        { tag: 20013, value: "N" },
+        { tag: 58, value: "AutoDeleverage" },
+      ],
+      2,
+    );
+    expect(adlNotAtMark.kind).toBe("executionReport");
+    if (adlNotAtMark.kind === "executionReport") {
+      expect(adlNotAtMark.adlLots).toBe(3);
+      expect(adlNotAtMark.adlPosition).toBe(0);
+      expect(adlNotAtMark.adlCash).toBe("900000");
+      expect(adlNotAtMark.adlAtMark).toBe(false);
+    }
+
+    // Ordinary execution report has all four ADL fields undefined
+    const ordinary = parseEr(
+      [
+        { tag: 37, value: "9001" },
+        { tag: 11, value: "1001" },
+        { tag: 17, value: "exec-1" },
+        { tag: 150, value: "F" },
+        { tag: 39, value: "2" },
+        { tag: 55, value: "XYZ-PERP" },
+        { tag: 54, value: "1" },
+        { tag: 32, value: "2" },
+        { tag: 31, value: "100.00" },
+        { tag: 14, value: "2" },
+        { tag: 151, value: "0" },
+      ],
+      3,
+    );
+    expect(ordinary.kind).toBe("executionReport");
+    if (ordinary.kind === "executionReport") {
+      expect(ordinary.adlLots).toBeUndefined();
+      expect(ordinary.adlPosition).toBeUndefined();
+      expect(ordinary.adlCash).toBeUndefined();
+      expect(ordinary.adlAtMark).toBeUndefined();
+    }
   });
 });
